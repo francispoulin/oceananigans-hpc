@@ -10,12 +10,12 @@ rank == 0 && println("Oceananigans ", pkgversion(Oceananigans), ", ", nranks, " 
 function one_step(arch; ytopo = Bounded, extend_halos = true)
     grid = RectilinearGrid(arch; size = (64, 16, 8), halo = (4, 4, 4), x = (0, 640e3), y = (-80e3, 80e3), z = (-1000, 0),
                            topology = (Periodic, ytopo, Bounded))
-    model = HydrostaticFreeSurfaceModel(grid; momentum_advection = WENO(), tracer_advection = WENO(),
+    model = HydrostaticFreeSurfaceModel(grid; momentum_advection = WENO(order = 5), tracer_advection = WENO(order = 5),
                                         buoyancy = BuoyancyTracer(), tracers = :b, coriolis = FPlane(f = 1e-4),
                                         free_surface = SplitExplicitFreeSurface(grid; substeps = 20, extend_halos),
                                         timestepper = :SplitRungeKutta3)
     set!(model, b = (x, y, z) -> 1e-4z + 2e-3 * tanh(y / 20e3) * exp(z / 300) + 1e-5 * sin(2π * x / 640e3) * exp(-(y / 20e3)^2))
-    time_step!(model, 300)
+    time_step!(model, 300.0)
     return Array(interior(model.velocities.w))
 end
 
