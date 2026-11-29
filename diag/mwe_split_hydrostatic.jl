@@ -21,10 +21,10 @@ const Nx, Ny, Nz = 64, 16, 8
 const Lx, Ly, H = 640e3, 160e3, 1000.0
 
 function build(arch; free_surface = :split, momentum_advection = WENO(order = 5), tracer_advection = WENO(order = 5),
-               ytopo = Bounded, coriolis = FPlane(f = 1e-4))
+               ytopo = Bounded, coriolis = FPlane(f = 1e-4), extend_halos = true)
     grid = RectilinearGrid(arch; size = (Nx, Ny, Nz), halo = (4, 4, 4), x = (0, Lx), y = (-Ly / 2, Ly / 2), z = (-H, 0),
                            topology = (Periodic, ytopo, Bounded))
-    fs = free_surface == :split ? SplitExplicitFreeSurface(grid; substeps = 20) : ExplicitFreeSurface()
+    fs = free_surface == :split ? SplitExplicitFreeSurface(grid; substeps = 20, extend_halos) : ExplicitFreeSurface()
     model = HydrostaticFreeSurfaceModel(grid; momentum_advection, tracer_advection, coriolis, free_surface = fs,
                                         buoyancy = BuoyancyTracer(), tracers = :b, timestepper = :SplitRungeKutta3)
     set!(model, b = (x, y, z) -> 1e-4 * z + 2e-3 * tanh(y / 20e3) * exp(z / 300) +
@@ -44,6 +44,7 @@ variants = [
     ("no Coriolis",                                     (; coriolis = nothing), 300.0),
     ("Periodic y",                                      (; ytopo = Periodic), 300.0),
     ("ExplicitFreeSurface (Δt = 30 s)",                 (; free_surface = :explicit), 30.0),
+    ("split-explicit, extend_halos = false",            (; extend_halos = false), 300.0),
 ]
 
 rank == 0 && println("Oceananigans ", pkgversion(Oceananigans), ", ", on_gpu ? "GPU" : "CPU", ", ",
