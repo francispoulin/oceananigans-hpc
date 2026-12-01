@@ -172,6 +172,15 @@ Tools:
   - [x] Oceananigans 0.117.2 on Julia 1.13.2 (v1.4.0, Nov 6; tested on pelee and Trillium): Breeze 0.15 and ClimaSeaIce 0.7.2
         require 0.117 (Nov 6). The pressure solve is back to v1.1.0's speed (#6361); hydrostatic results move by design
         (#6398, #6402, #6370; `docs/drac.md` section 10)
+  - [x] Oceananigans 0.118.3 on Julia 1.13.2 (v1.6.0, Nov 30; tested on Trillium, and pelee on 1 GPU), with Breeze 0.15.3 and NumericalEarth 0.9.4 in the main environment
+        (agreed Nov 27; the 0.118 hold of Nov 18 is over: ClimaSeaIce 0.7.4, NumericalEarth 0.9.4 and Breeze 0.15.2+
+        allow 0.118). The `load` test loads both. Release notes read: breaking changes do not touch the platform
+        (particles, `time_difference_seconds`, new type parameters of `LatitudeLongitudeGrid` and `Simulation`);
+        watch the speed (#6493 rewrites `BatchedTridiagonalSolver`) and NCCL (#6492, unique id to every rank).
+        **Not 0.118.0-0.118.2:** with `SplitExplicitFreeSurface` and a Bounded wall, split (multi-GPU) runs leak
+        transport through the wall (#6362), so `hydro_channel` and `hydro_box` failed on 4 GPUs on Trillium (Nov 27;
+        1.7e-1, 2.5e-1); fixed in 0.118.3 by #6506 (minimal example: branch `claude/diag-hydro-0118`). 0.118.3 also
+        changes vector-invariant upwinding (#6538) and the vertically implicit `w` solve (#6249)
 
 ## Phase 5: scaling numbers
 
