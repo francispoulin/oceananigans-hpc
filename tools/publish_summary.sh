@@ -2,7 +2,7 @@
 # Publish a platform-test summary to GitHub without changing anything in this clone: the summary
 # file alone is committed on top of origin/main, as a new branch results/<machine>_<date-time>, and
 # pushed. It is then merged into the pull request that needs it (by Claude or by hand), and the
-# branch deleted. This is the one thing a machine pushes (CONTRIBUTING.md, "Clones on the machines").
+# branch deleted. Machines push only new branches of their own (CONTRIBUTING.md, "Clones on the machines").
 #
 #     bash tools/publish_summary.sh results/tests/pelee_20261020-1904.md
 #     bash tools/publish_summary.sh --latest     # the newest summary written by a test on this machine
@@ -10,8 +10,9 @@
 #
 # --latest looks in the test worktree (<clone>-test/results/tests, from tools/test_branch.sh) and in
 # $OCEAN_JOB_DIR/results/tests (Trillium: $SCRATCH/oceananigans-hpc) for the newest summary that is
-# not already part of the repository, shows its first lines, and publishes it. Run it on a login node or pelee/rondeau (it needs GitHub; compute nodes
-# usually can't reach it). Needs git's user.name and user.email (git config --global ...).
+# not already part of the repository, shows its first lines, and publishes it. Run it on a login node or
+# pelee/rondeau (it needs GitHub; compute nodes usually can't reach it). Needs git's user.name and
+# user.email (git config --global ...).
 
 [[ "${1:-}" == -h || "${1:-}" == --help ]] && { sed -n '2,/^[^#]/{/^#SBATCH/d;/^# *shellcheck/d;s/^# \{0,1\}//p;}' "$0"; exit 0; }   # -h: usage
 set -eo pipefail

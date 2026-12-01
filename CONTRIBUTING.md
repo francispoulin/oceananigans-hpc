@@ -10,8 +10,11 @@ can always be traced to the code that produced it. It applies to everyone, maint
    `main` (GitHub enforces this).
 2. **Clones on the machines only pull, and stay on `main`.** Never edit files in a machine's clone.
    A branch is tested in a separate worktree with `tools/test_branch.sh` (see "Testing a branch"
-   below), so the clone never switches. The one thing a machine pushes is a test summary, with
-   `tools/publish_summary.sh`, on its own `results/...` branch. Experiments that are not meant to be
+   below), so the clone never switches. **Machines push only new branches of their own, never to
+   `main` or to an existing branch:** a test summary (`tools/publish_summary.sh`, as
+   `results/<machine>_<date>`) and, from pelee or rondeau, a library candidate
+   (`setup/make_candidate.sh --push`, refused if the branch exists). Claude merges them into the pull
+   request that needs them, so no branch has two writers. Experiments that are not meant to be
    committed go in `local/` (ignored by git), not among the tracked files.
 3. **Clones refuse to merge on pull.** Set once on every machine:
    `git config --global pull.ff only`. A clone that has drifted then stops with an error instead of

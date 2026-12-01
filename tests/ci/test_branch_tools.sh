@@ -111,7 +111,11 @@ out="$(bash "$t/clone/tools/test_branch.sh" --clean 2>&1)"; rc=$?
 [[ $rc -eq 0 && ! -e "$WT" && "$(git -C "$t/clone" worktree list | wc -l)" -eq 1 ]] && ok=1 || ok=0
 report $ok "test_branch.sh --clean: worktree removed" "$out"
 
-# 8. setup/make_candidate.sh: refuses to push or clean what does not exist, and bad arguments
+# 8. setup/make_candidate.sh: refuses to push onto an existing branch, to push or clean what does not exist, and bad arguments
+before="$(git -C "$t/remote.git" rev-parse claude/feature)"
+out="$(bash "$t/clone/setup/make_candidate.sh" --push claude/feature 2>&1)"; rc=$?
+[[ $rc -ne 0 && "$out" == *"already exists"* && "$(git -C "$t/remote.git" rev-parse claude/feature)" == "$before" ]] && ok=1 || ok=0
+report $ok "make_candidate.sh --push: refuses an existing branch, pushes nothing" "$out"
 out="$(bash "$t/clone/setup/make_candidate.sh" --push upgrade/x 2>&1)"; rc=$?
 [[ $rc -ne 0 && "$out" == *"No candidate"* && -z "$(git -C "$t/remote.git" for-each-ref refs/heads/upgrade)" ]] && ok=1 || ok=0
 report $ok "make_candidate.sh --push: refuses without a candidate, pushes nothing" "$out"

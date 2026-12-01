@@ -17,7 +17,7 @@
 # Only Manifest.toml changes, with the packages named and what they need; with --julia also
 # viz/Manifest.toml, whose plotting packages move to their newest compatible versions. The script
 # prints every package whose version changed in Manifest.toml. --push commits those files in the candidate
-# worktree and pushes them as a branch, so the same upgrade can be tested elsewhere
+# worktree and pushes them as a new branch (never onto an existing one), so the same upgrade can be tested elsewhere
 # (tools/test_branch.sh <branch>, e.g. in Trillium's debug queue) and opened as a pull request.
 # Each new candidate starts again from origin/main; one candidate at a time.
 
@@ -50,6 +50,13 @@ if [[ $clean -eq 1 ]]; then
 fi
 
 if [[ -n "$push" ]]; then
+    # Machines push only new branches of their own (CONTRIBUTING.md, rule 2): never onto an existing
+    # branch, such as a pull request's, which Claude may also be writing to. Claude merges it there.
+    if [[ -n "$(git -C "$CLONE" ls-remote --heads origin "$push")" ]]; then
+        echo "Not pushed: branch $push already exists on GitHub. Push the candidate as a new branch"
+        echo "(e.g. $push-2), and Claude merges it into the pull request."
+        exit 1
+    fi
     [[ -d "$WT" ]] || { echo "No candidate at $WT: make one first"; exit 1; }
     [[ -n "$(git -C "$WT" status --porcelain -- "${files[@]}")" ]] || { echo "The candidate changes nothing; nothing to push"; exit 1; }
     git -C "$WT" config user.name >/dev/null || { echo "Set git's user.name and user.email first (git config --global ...)"; exit 1; }
