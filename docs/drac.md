@@ -434,6 +434,13 @@ Reduce `DT` at higher resolution to stay stable (we used 60, 30, 15 and 7.5 s fo
      
 ## 10. Tested with
 
+**Version v1.6.0** (December 2026): Oceananigans 0.118.3 (from 0.117.2), and Breeze 0.15.3 and NumericalEarth 0.9.4
+(with ClimaSeaIce 0.7.4) in the main environment, loaded by the `load` test. 0.118.0–0.118.2 were skipped: with
+`SplitExplicitFreeSurface` and a Bounded wall, runs split across GPUs leaked transport through the wall
+([#6362](https://github.com/CliMA/Oceananigans.jl/pull/6362)); `hydro_channel` and `hydro_box` failed on 4 GPUs on
+Trillium. 0.118.3 fixes it ([#6506](https://github.com/CliMA/Oceananigans.jl/pull/6506)). The pressure solve on 1 A100
+is 2% slower than with 0.117.2, with the same result.
+
 **Version v1.5.0** (November 2026): FFTA 0.3.2 for spectra in `viz/` (it was already there, through Makie; FFTW is not
 added because the two together break `rfft`/`fft`, see `setup/setup_viz.sh`). The simulation environment is v1.4.0's,
 so only pelee was retested (21 passed, 4 vs 1 GPU as with v1.4.0).
@@ -453,8 +460,8 @@ versions, are in [results/tests/](../results/tests/).
 
 | Machine | Date | Commit | Oceananigans | Result | GPU | Julia |
 | --- | --- | --- | --- | --- | --- | --- |
-| Trillium | 2026-11-06 | bec72a0 | 0.117.2 | 21 passed (a node with a failed GPU excluded) | H100 80GB | 1.13.2, our install |
-| pelee | 2026-11-06 | 9f391bb | 0.117.2 | 21 passed (v1.5.0) | A100 40GB | 1.13.2, our install |
+| Trillium | 2026-11-30 | e6c49f1 | 0.118.3 | 21 passed (v1.6.0) | H100 80GB | 1.13.2, our install |
+| pelee | 2026-11-30 | e6c49f1 | 0.118.3 | 11 passed, 1 GPU only (the others busy; Trillium covers 4) | A100 40GB | 1.13.2, our install |
 | rondeau | 2026-11-06 | c73673b | 0.116.1 | 21 passed, 1 and 2 GPUs (3 GPUs now; new driver 610.57.04; v1.2.1's `LD_LIBRARY_PATH` set by hand) | A100 40GB | 1.13.2, our install |
 | Nibi | 2026-10-28 | 1027177 | 0.113.5 | 21 passed (v1.0.0) | H100 80GB | 1.10.10, our install |
 | Fir | 2026-10-27 | 3d16f3e | 0.113.5 | 21 passed (v1.0.0) | H100 80GB | 1.10.10, our install |
