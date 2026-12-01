@@ -9,9 +9,11 @@
 # In order, stopping at the first problem (nothing after it runs):
 #
 #   1. Refuses unless the clone is on main with no local changes or commits, and none of your jobs
-#      are queued or running (Slurm; pelee/rondeau: no Julia process of yours on this server). Jobs
-#      read this clone's files and set up their environment when they start, so they could start
-#      with a half-updated platform.
+#      are queued or running (Slurm; pelee/rondeau: no Julia process of yours that uses this clone's
+#      environment, or names no project). Jobs read this clone's files and set up their environment
+#      when they start, so they could start with a half-updated platform. On pelee/rondeau, Julia
+#      processes of other projects (a simulation repository's --project) don't stop it: the update
+#      only adds package versions to the shared depot, and their Manifest stays as it is.
 #   2. git pull --ff-only.
 #   3. Julia: installs Manifest.toml's julia_version if it is not installed (setup/install_julia.sh).
 #   4. Packages and MPI (setup/setup.sh), then the plotting environment (setup/setup_viz.sh).
@@ -50,11 +52,30 @@ preflight() {
     [[ "$ahead" -eq 0 ]] || fail "the clone has $ahead commit(s) that are not on GitHub's main: push them on a branch first"
 }
 
-jobs_running() {   # prints your jobs, if any
+# pelee/rondeau: does Julia process <pid> use this clone's environment? Yes if its --project is the clone
+# (or inside it, such as viz/), or if it names no project (it could use anything).
+uses_platform() {
+    local pid="$1" args proj cwd root
+    args="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" || return 0
+    cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null)"
+    if [[ "$args" =~ --project=([^ ]+) ]]; then proj="${BASH_REMATCH[1]}"
+    elif [[ "$args" =~ --project( |$) ]]; then proj="."
+    else return 0; fi
+    [[ "$proj" == /* ]] || proj="$cwd/$proj"
+    proj="$(readlink -f "$proj" 2>/dev/null || echo "$proj")"
+    root="$(readlink -f "$ROOT")"
+    [[ "$proj" == "$root" || "$proj" == "$root"/* ]]
+}
+
+julia_processes() {   # pelee/rondeau: your Julia processes (an editor's language server is not one)
+    pgrep -u "$USER" -a -x julia 2>/dev/null | grep -v -i languageserver
+}
+
+jobs_running() {   # prints your jobs that the update could disturb, if any
     if command -v squeue >/dev/null 2>&1; then
         squeue -h -u "$USER" -o '%i %j %T' 2>/dev/null
-    else           # pelee/rondeau: jobs are processes (tools/run_local.sh); an editor's language server is not one
-        pgrep -u "$USER" -a -x julia 2>/dev/null | grep -v -i languageserver
+    else           # pelee/rondeau: jobs are processes (tools/run_local.sh)
+        julia_processes | while read -r pid rest; do uses_platform "$pid" && echo "$pid $rest"; done
     fi
 }
 
@@ -82,8 +103,12 @@ check_safe() {
         echo "Your jobs (running or queued; they use this machine's Julia packages, which the update changes):"; sed 's/^/    /' <<<"$running"
         fail "wait until they have finished, then run this again"
     fi
-    [[ -n "${CC_CLUSTER:-}" ]] || echo "pelee and rondeau share this clone: check that nothing of yours runs on the other one."
-    echo "No jobs: OK"
+    if [[ -z "${CC_CLUSTER:-}" ]]; then
+        local others; others="$(julia_processes | cut -c1-100)"
+        [[ -z "$others" ]] || { echo "Julia processes of other projects (not affected: their Manifests stay as they are):"; sed 's/^/    /' <<<"$others"; }
+        echo "pelee and rondeau share this clone: check that nothing of yours uses it on the other one."
+    fi
+    echo "No jobs that use this clone: OK"
 }
 
 # ---- 2. Pull, then 3 to 5 with the new script ----
