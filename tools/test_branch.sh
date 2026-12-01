@@ -23,8 +23,9 @@
 # there with the worktree's own environment (OCEAN_HPC_ROOT = the worktree).
 #   pelee/rondeau: the tests run now (about 10 min) if enough GPUs are free (otherwise nothing runs);
 #   at the end the summary is published if nothing failed or was skipped.
-#   Alliance: run_tests.sh submits one job and this script stops; when the job has ended, publish
-#   the summary with:  bash /path/to/oceananigans-hpc/tools/publish_summary.sh --if-clean --latest
+#   Alliance: run_tests.sh submits one job and this script stops; when the job has ended, show the
+#   summary with:  bash /path/to/oceananigans-hpc/tools/publish_summary.sh --if-clean --latest
+#   and paste it to Claude (Alliance clusters don't push).
 # One test at a time per machine: a lock in the worktree (the running process, or the queued job)
 # stops a second test from switching the worktree under the first. pelee and rondeau share one
 # clone, and so one worktree.
@@ -155,7 +156,8 @@ if [[ -n "$job" ]]; then                               # Alliance: the tests run
     echo "job $job $(hostname -s)" > "$LOCK"
     echo
     echo "Job $job runs the tests of $target from $WT (the clone is untouched)."
-    echo "When it has ended (squeue -u \$USER is empty of it), publish the summary with:"
+    echo "When it has ended (squeue -u \$USER is empty of it), show the summary with the line below"
+    echo "and paste it to Claude (Alliance clusters don't push):"
     echo "    bash $here/publish_summary.sh --if-clean --latest"
     exit 0
 fi

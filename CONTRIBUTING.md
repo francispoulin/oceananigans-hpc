@@ -10,9 +10,12 @@ can always be traced to the code that produced it. It applies to everyone, maint
    `main` (GitHub enforces this).
 2. **Clones on the machines only pull, and stay on `main`.** Never edit files in a machine's clone.
    A branch is tested in a separate worktree with `tools/test_branch.sh` (see "Testing a branch"
-   below), so the clone never switches. The one thing a machine pushes is a test summary, with
-   `tools/publish_summary.sh`, on its own `results/...` branch. Experiments that are not meant to be
-   committed go in `local/` (ignored by git), not among the tracked files.
+   below), so the clone never switches. **Only pelee and rondeau push**, and only two things: a
+   library candidate (`setup/make_candidate.sh --push`) and a test summary
+   (`tools/publish_summary.sh`, on its own `results/...` branch). **The Alliance clusters (Nibi, Fir,
+   Rorqual, Trillium) never push:** both scripts refuse there, and `publish_summary.sh` prints the
+   summary instead, to paste to Claude, who adds it to the pull request. Experiments that are not
+   meant to be committed go in `local/` (ignored by git), not among the tracked files.
 3. **Clones refuse to merge on pull.** Set once on every machine:
    `git config --global pull.ff only`. A clone that has drifted then stops with an error instead of
    quietly creating a merge commit, so the drift is noticed and fixed.

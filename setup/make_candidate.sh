@@ -50,6 +50,8 @@ if [[ $clean -eq 1 ]]; then
 fi
 
 if [[ -n "$push" ]]; then
+    # Only pelee and rondeau push; Alliance clusters never do (CONTRIBUTING.md, rule 2).
+    [[ -z "${CC_CLUSTER:-}" ]] || { echo "Not pushed: Alliance clusters don't push; make and push candidates on pelee or rondeau."; exit 1; }
     [[ -d "$WT" ]] || { echo "No candidate at $WT: make one first"; exit 1; }
     [[ -n "$(git -C "$WT" status --porcelain -- "${files[@]}")" ]] || { echo "The candidate changes nothing; nothing to push"; exit 1; }
     git -C "$WT" config user.name >/dev/null || { echo "Set git's user.name and user.email first (git config --global ...)"; exit 1; }
