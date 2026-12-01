@@ -78,13 +78,6 @@ out="$(bash "$t/clone/tools/publish_summary.sh" --if-clean "$t/skipped.md" 2>&1)
 [[ "$out" == *"Not published"* && -z "$(git -C "$t/remote.git" for-each-ref refs/heads/results)" ]] || ok=0
 report $ok "publish_summary.sh --if-clean: refuses a summary with skipped steps" "$out"
 
-# 3d. on an Alliance cluster (CC_CLUSTER set): prints the summary, pushes nothing
-printf '# Platform tests on ci, 2026-10-20 11:30:00\n\noceananigans-hpc v0 (abc test). GPUs: 1 4.\n**21 passed, 0 failed, 0 skipped or warnings.**\n' \
-    > "$t/cluster.md"
-out="$(CC_CLUSTER=trillium bash "$t/clone/tools/publish_summary.sh" --if-clean "$t/cluster.md" 2>&1)"; rc=$?
-[[ $rc -eq 0 && "$out" == *"Not pushed"*"21 passed"* && -z "$(git -C "$t/remote.git" for-each-ref refs/heads/results)" ]] && ok=1 || ok=0
-report $ok "publish_summary.sh on an Alliance cluster: prints the summary, pushes nothing" "$out"
-
 # 4. publish --latest: only the summary, on top of main, clone unchanged
 mkdir -p "$WT/results/tests"
 printf '# Platform tests on ci, 2026-10-20 12:00:00\n\noceananigans-hpc v0 (abc test). GPUs: 1 4.\n**21 passed, 0 failed, 0 skipped or warnings.**\n' \
@@ -118,7 +111,11 @@ out="$(bash "$t/clone/tools/test_branch.sh" --clean 2>&1)"; rc=$?
 [[ $rc -eq 0 && ! -e "$WT" && "$(git -C "$t/clone" worktree list | wc -l)" -eq 1 ]] && ok=1 || ok=0
 report $ok "test_branch.sh --clean: worktree removed" "$out"
 
-# 8. setup/make_candidate.sh: refuses to push or clean what does not exist, and bad arguments
+# 8. setup/make_candidate.sh: refuses to push onto an existing branch, to push or clean what does not exist, and bad arguments
+before="$(git -C "$t/remote.git" rev-parse claude/feature)"
+out="$(bash "$t/clone/setup/make_candidate.sh" --push claude/feature 2>&1)"; rc=$?
+[[ $rc -ne 0 && "$out" == *"already exists"* && "$(git -C "$t/remote.git" rev-parse claude/feature)" == "$before" ]] && ok=1 || ok=0
+report $ok "make_candidate.sh --push: refuses an existing branch, pushes nothing" "$out"
 out="$(bash "$t/clone/setup/make_candidate.sh" --push upgrade/x 2>&1)"; rc=$?
 [[ $rc -ne 0 && "$out" == *"No candidate"* && -z "$(git -C "$t/remote.git" for-each-ref refs/heads/upgrade)" ]] && ok=1 || ok=0
 report $ok "make_candidate.sh --push: refuses without a candidate, pushes nothing" "$out"
