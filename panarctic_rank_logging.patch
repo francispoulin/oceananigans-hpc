@@ -1,0 +1,111 @@
+From d5817f4cf7a5669aa932dc48fd1a8b717985d4c0 Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Fri, 11 Dec 2026 10:26:12 -0500
+Subject: [PATCH] Split grid: information logged by rank 0 only, warnings
+ marked with their rank; whole-grid indices; clearer messages
+
+---
+ config.jl    |  2 ++
+ panarctic.jl |  9 ++++++---
+ ranks.jl     | 20 ++++++++++++++++++++
+ setup.jl     |  8 ++++++--
+ 4 files changed, 34 insertions(+), 5 deletions(-)
+ create mode 100644 ranks.jl
+
+diff --git a/config.jl b/config.jl
+index dbbf5af..392457f 100644
+--- a/config.jl
++++ b/config.jl
+@@ -7,6 +7,8 @@ Pkg.activate(@__DIR__)
+ 
+ using TOML
+ 
++include("ranks.jl")   # launched_ranks, launched_rank; information from rank 0 only when split
++
+ config_file = isempty(ARGS) ? joinpath(@__DIR__, "config.toml") : ARGS[1]
+ config = TOML.parsefile(config_file)
+ @info "Settings from $config_file" config
+diff --git a/panarctic.jl b/panarctic.jl
+index fd073de..2c9bec6 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -88,7 +88,9 @@ closure_name == "CATKE" && @info "Vertical mixing: CATKE"
+ time_discretization = AdaptiveVerticallyImplicitDiscretization(cfl=0.5)
+ net_inflow = net_inflow_setting(bc)
+ net_inflow_depth_exponent = get(bc, "net_inflow_depth_exponent", 0)
+-@info "Open boundaries: net inflow $(net_inflow isa Ref ? "follows GLORYS's volume" : something(net_inflow, "free (Flather only)")) (m³/s), pin ∝ H^$net_inflow_depth_exponent"
++@info "Open boundaries: net inflow " * (net_inflow isa Ref ? "follows GLORYS's volume, pin ∝ H^$net_inflow_depth_exponent" :
++                                        isnothing(net_inflow) ? "free (Flather only)" :
++                                        "$(net_inflow / 1e6) Sv, pin ∝ H^$net_inflow_depth_exponent")
+ 
+ ocean = nested_ocean_simulation(grid, dataset;
+                                 dates = (start_date, end_date),
+@@ -193,9 +195,10 @@ unstable = [(i, j, k) for i in 1:Nx, j in 1:Ny, k in 2:Nz if wet[i, j, k-1] && w
+ if isempty(unstable)
+     @info "Initial state is gravitationally stable (no N² < -1e-6 s⁻² between wet cells)"
+ else
+-    @warn "$(length(unstable)) faces with N² < -1e-6 s⁻² in the initial state; the five most unstable (i, j, k):"
++    @warn "$(length(unstable)) faces with N² < -1e-6 s⁻² in the initial state$(arch isa Distributed ? " (this rank's piece)" : ""); " *
++          "the five most unstable (i, j, k of the whole grid):"
+     for (i, j, k) in first(sort(unstable, by = c -> N²[c...]), 5)
+-        @warn @sprintf("   (%d, %d, %d)   N² = %.2e s⁻²", i, j, k, N²[i, j, k])
++        @warn @sprintf("   (%d, %d, %d)   N² = %.2e s⁻²", i₀ + i, j₀ + j, k, N²[i, j, k])
+     end
+ end
+ 
+diff --git a/ranks.jl b/ranks.jl
+new file mode 100644
+index 0000000..e083df5
+--- /dev/null
++++ b/ranks.jl
+@@ -0,0 +1,20 @@
++# Launched on several MPI ranks (panarctic.jl with [parallel] partition): which rank this process is, read from the
++# launcher's environment before MPI starts, and a logger that keeps the log readable: information from rank 0 only,
++# warnings and errors from every rank, marked with their rank. A single process (plotting, analysis) is unchanged.
++using Logging
++
++launched_ranks = parse(Int, get(ENV, "OMPI_COMM_WORLD_SIZE", get(ENV, "PMI_SIZE", get(ENV, "SLURM_NTASKS", "1"))))
++launched_rank  = parse(Int, get(ENV, "OMPI_COMM_WORLD_RANK", get(ENV, "PMI_RANK", get(ENV, "SLURM_PROCID", "0"))))
++
++struct RankLogger{L} <: AbstractLogger
++    logger :: L
++    rank   :: Int
++end
++
++Logging.min_enabled_level(l::RankLogger) = l.rank == 0 ? Logging.min_enabled_level(l.logger) : Logging.Warn
++Logging.shouldlog(l::RankLogger, args...) = Logging.shouldlog(l.logger, args...)
++Logging.catch_exceptions(l::RankLogger) = Logging.catch_exceptions(l.logger)
++Logging.handle_message(l::RankLogger, level, message, args...; kwargs...) =
++    Logging.handle_message(l.logger, level, level >= Logging.Warn ? "[rank $(l.rank)] $message" : message, args...; kwargs...)
++
++launched_ranks > 1 && global_logger(RankLogger(global_logger(), launched_rank))
+diff --git a/setup.jl b/setup.jl
+index 98a0bc9..8fb5f13 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -20,7 +20,6 @@ Base.include(Oceananigans.Models.HydrostaticFreeSurfaceModels.SplitExplicitFreeS
+ # launched on Px × Py ranks (e.g. oceananigans-hpc's tools/run_local.sh --gpus 4). Started as a single process (the
+ # plotting and analysis scripts), the grid is not split. Default [1, 1].
+ Px, Py = get(get(config, "parallel", Dict{String, Any}()), "partition", [1, 1])
+-launched_ranks = parse(Int, get(ENV, "OMPI_COMM_WORLD_SIZE", get(ENV, "PMI_SIZE", get(ENV, "SLURM_NTASKS", "1"))))
+ Py == 1 || launched_ranks == 1 ||
+     error("[parallel] partition = [Px, 1] for now: with a split in y, the ranks would ask for different strips of the parent, which only rank 0 downloads (distributed_bounding_box.jl)")
+ device_architecture = config["architecture"] == "GPU" ? GPU() : CPU()
+@@ -45,8 +44,13 @@ grid_kw = (; size = (round(Int, (x₂ - x₁) / spacing), round(Int, (y₂ - y
+ underlying_grid = ConformalConicGrid(arch; grid_kw...)
+ 
+ Nx, Ny = size(underlying_grid)[1:2]   # this rank's piece (the whole grid on one GPU)
++# Sizes of the pieces along one direction (the last takes the remainder, as in rank_offsets)
++function piece_sizes(N, P)
++    first_pieces = [local_size(N, P, r) for r in 1:P-1]
++    return join([first_pieces; N - sum(first_pieces; init = 0)], " + ")
++end
+ @info "Grid: $(grid_kw.size[1]) × $(grid_kw.size[2]) × $Nz, largest spacing $(spacing / 1e3) km" *
+-      (arch isa Distributed ? ", split $Px × $Py: rank $rank has $Nx × $Ny" : "")
++      (arch isa Distributed ? ", split $Px × $Py into ($(piece_sizes(grid_kw.size[1], Px))) × ($(piece_sizes(grid_kw.size[2], Py)))" : "")
+ 
+ # Bathymetry ([grid] bathymetry), regridded on a CPU copy of the grid (the global file would otherwise go to the GPU:
+ # ~28 GB for GEBCO, too much for 40 GB cards):
+-- 
+2.43.0
+
