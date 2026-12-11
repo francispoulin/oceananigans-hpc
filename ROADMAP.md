@@ -206,6 +206,12 @@ Tools:
 - [ ] Several nodes (Slingshot): `run_local.sh` runs on one node; a PBS submit script that spreads ranks over nodes
 - [ ] PBS batch job scripts (`jobs/` is Slurm only); for now, runs are interactive (`qsub -I`)
 - [ ] The `Julia` allocation (1,000 node-hours) ends on 2027-01-10
+- [ ] `setup/update.sh`: a test summary written in the clone (Polaris: `results/tests/`, untracked) that is now in `main`
+      stops `git pull` ("untracked working tree files would be overwritten"; Dec 10). Remove local summaries that
+      are identical to `main`'s before pulling
+- [ ] Nonhydrostatic strong scaling on Polaris (`benchmarks/nonhydrostatic_box.jl --solver=FFT`): 1 GPU 0.214 s per
+      step at 512×512×256 (Dec 10, Oceananigans 0.118.3; rondeau's table, older version: 0.254 s); 4 GPUs not yet
+      (the job ran out of time)
 
 ## Later
 
