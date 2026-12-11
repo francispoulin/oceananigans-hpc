@@ -1,0 +1,50 @@
+From c94fb6b9414ff40ee39dc5ffd7a6aa6ce9066569 Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Fri, 11 Dec 2026 17:14:58 -0500
+Subject: [PATCH] [test] ocean_only: run the nested ocean alone, for split
+ tests without the sea ice
+
+---
+ ocean_only_test.jl | 15 +++++++++++++++
+ panarctic.jl       |  3 +++
+ 2 files changed, 18 insertions(+)
+ create mode 100644 ocean_only_test.jl
+
+diff --git a/ocean_only_test.jl b/ocean_only_test.jl
+new file mode 100644
+index 0000000..ff54a4b
+--- /dev/null
++++ b/ocean_only_test.jl
+@@ -0,0 +1,15 @@
++# A test of the ocean alone ([test] ocean_only = true), included by panarctic.jl once the nested ocean is built: no sea
++# ice, atmosphere or land, so no surface fluxes. Runs to end_date with the [output] averages of T, S, u, v and η, then
++# stops. For comparing a split run with a run on one GPU without the sea ice (analysis/compare_split.jl).
++
++ocean.stop_time = stop_time
++(; u, v) = child.velocities
++ocean.output_writers[:ocean] = JLD2Writer(child, (; T = child.tracers.T, S = child.tracers.S, u, v,
++                                                    η = child.free_surface.displacement);
++                                          filename = ocean_output_file,
++                                          schedule = AveragedTimeInterval(config["output"]["average_hours"] * hours),
++                                          overwrite_files = true)
++@info "Ocean only ([test] ocean_only): to $(end_date), no sea ice, atmosphere or land"
++run!(ocean)
++@info "Ocean-only test done"
++exit()
+diff --git a/panarctic.jl b/panarctic.jl
+index 2c9bec6..f6e1dcb 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -108,6 +108,9 @@ ocean = nested_ocean_simulation(grid, dataset;
+ 
+ child = ocean.model.child   # the regional ocean model; ocean.model also holds the GLORYS parent
+ 
++# [test] ocean_only = true: run the ocean alone and stop (ocean_only_test.jl)
++get(get(config, "test", Dict{String, Any}()), "ocean_only", false) && include("ocean_only_test.jl")
++
+ # ## Sea ice
+ #
+ # Ice enters and leaves through the open sides, with GLORYS thickness and concentration on inflow, and starts
+-- 
+2.43.0
+
