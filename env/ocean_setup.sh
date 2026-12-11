@@ -7,6 +7,7 @@
 #
 #     Alliance clusters (Nibi, Fir, Rorqual, Trillium)  ->  env/drac.sh
 #     pelee, rondeau (Waterloo fluids group)  ->  env/fluidsgpu.sh
+#     Polaris (ALCF, Argonne)                  ->  env/polaris.sh
 #
 # A convenient alias for ~/.bashrc (the same line on every machine; only the path differs):
 #
@@ -23,8 +24,14 @@ if [[ -n "$CC_CLUSTER" ]]; then                       # set on every Alliance cl
 else
     case "$_ocean_host" in
         pelee*|rondeau*) source "$_ocean_env_dir/fluidsgpu.sh" ;;
-        *) echo "ocean_setup: no environment file for machine '$_ocean_host'." >&2
-           echo "             Add env/<machine>.sh and a case in env/ocean_setup.sh." >&2 ;;
+        # login nodes polaris-login-NN; compute nodes x3001c0s7b1n0.hsn.cm.polaris.alcf.anl.gov
+        polaris-login*) source "$_ocean_env_dir/polaris.sh" ;;
+        *) if [[ "$(hostname -f 2>/dev/null)" == *.polaris.alcf.anl.gov ]]; then
+               source "$_ocean_env_dir/polaris.sh"
+           else
+               echo "ocean_setup: no environment file for machine '$_ocean_host'." >&2
+               echo "             Add env/<machine>.sh and a case in env/ocean_setup.sh." >&2
+           fi ;;
     esac
 fi
 

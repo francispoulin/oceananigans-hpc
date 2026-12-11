@@ -9,7 +9,7 @@
 # In order, stopping at the first problem (nothing after it runs):
 #
 #   1. Refuses unless the clone is on main with no local changes or commits, and none of your jobs
-#      are queued or running (Slurm; pelee/rondeau: no Julia process of yours that uses this clone's
+#      are queued or running (Slurm or PBS; pelee/rondeau: no Julia process of yours that uses this clone's
 #      environment, or names no project). Jobs read this clone's files and set up their environment
 #      when they start, so they could start with a half-updated platform. On pelee/rondeau, Julia
 #      processes of other projects (a simulation repository's --project) don't stop it: the update
@@ -74,6 +74,8 @@ julia_processes() {   # pelee/rondeau: your Julia processes (an editor's languag
 jobs_running() {   # prints your jobs that the update could disturb, if any
     if command -v squeue >/dev/null 2>&1; then
         squeue -h -u "$USER" -o '%i %j %T' 2>/dev/null
+    elif command -v qstat >/dev/null 2>&1; then          # PBS (Polaris): queued, running or held
+        qstat -u "$USER" 2>/dev/null | awk '$1 ~ /^[0-9]/ && $10 ~ /^[QRHE]$/ {print $1, $4, $10}'
     else           # pelee/rondeau: jobs are processes (tools/run_local.sh)
         julia_processes | while read -r pid rest; do uses_platform "$pid" && echo "$pid $rest"; done
     fi
@@ -85,7 +87,7 @@ report() {         # what the update will change
     new="$(git -C "$ROOT" describe --tags origin/main 2>/dev/null)"
     behind="$(git -C "$ROOT" rev-list --count HEAD..origin/main)"
     jv="$(git -C "$ROOT" show origin/main:Manifest.toml | sed -n 's/^julia_version = "\(.*\)"$/\1/p')"
-    echo "machine:  $(hostname -s) (${CC_CLUSTER:-no Slurm})"
+    echo "machine:  $(hostname -s) (${CC_CLUSTER:-$(command -v qstat >/dev/null && echo PBS || echo no Slurm)})"
     echo "clone:    $ROOT, $now -> $new ($behind commit(s) to pull)"
     echo "Julia:    $jv for the new Manifest; installed: $(in_env bash -c 'cd "$OCEAN_SOFTWARE_DIR" 2>/dev/null && ls -d julia-* 2>/dev/null | tr "\n" " "')"
     for m in Manifest.toml viz/Manifest.toml; do
@@ -103,7 +105,7 @@ check_safe() {
         echo "Your jobs (running or queued; they use this machine's Julia packages, which the update changes):"; sed 's/^/    /' <<<"$running"
         fail "wait until they have finished, then run this again"
     fi
-    if [[ -z "${CC_CLUSTER:-}" ]]; then
+    if [[ -z "${CC_CLUSTER:-}" ]] && ! command -v qstat >/dev/null 2>&1; then
         local others; others="$(julia_processes | cut -c1-100)"
         [[ -z "$others" ]] || { echo "Julia processes of other projects (not affected: their Manifests stay as they are):"; sed 's/^/    /' <<<"$others"; }
         echo "pelee and rondeau share this clone: check that nothing of yours uses it on the other one."

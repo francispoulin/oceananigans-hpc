@@ -66,11 +66,14 @@ esac
 [[ -n "$JULIA_NUM_PRECOMPILE_TASKS" ]] && ok "JULIA_NUM_PRECOMPILE_TASKS=$JULIA_NUM_PRECOMPILE_TASKS" \
     || warn "JULIA_NUM_PRECOMPILE_TASKS not set: precompiling on a login node may crash"
 
-if [[ -f "$OCEAN_MPI_ROOT/lib/libmpi.so" ]]; then
+if [[ -f "$OCEAN_MPI_ROOT/lib/libmpi.so" && "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then
+    ok "system Cray MPICH $OCEAN_MPI_ROOT"
+    [[ "${MPICH_GPU_SUPPORT_ENABLED:-0}" == 1 ]] || warn "MPICH_GPU_SUPPORT_ENABLED is not 1: GPU buffers through MPI will fail"
+elif [[ -f "$OCEAN_MPI_ROOT/lib/libmpi.so" ]]; then
     ok "system OpenMPI $OCEAN_MPI_ROOT"
     [[ "$OPAL_PREFIX" == "$OCEAN_MPI_ROOT" ]] || warn "OPAL_PREFIX ($OPAL_PREFIX) differs from OCEAN_MPI_ROOT"
 else
-    warn "no libmpi.so under OCEAN_MPI_ROOT='$OCEAN_MPI_ROOT' (openmpi module not loaded?)"
+    warn "no libmpi.so under OCEAN_MPI_ROOT='$OCEAN_MPI_ROOT' (MPI module not loaded?)"
 fi
 
 echo "== GPUs"

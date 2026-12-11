@@ -1,6 +1,6 @@
 #!/bin/bash
-# Make a Julia project use the cluster's OpenMPI, for MPI.jl and for OpenMPI_jll (which NetCDF
-# and HDF5 load). For a project folder other than this repository; once per cluster, on a LOGIN
+# Make a Julia project use the cluster's MPI, for MPI.jl and (OpenMPI machines) for OpenMPI_jll
+# (which NetCDF and HDF5 load). For a project folder other than this repository; once per cluster, on a LOGIN
 # node (it needs internet):
 #
 #     bash /path/to/oceananigans-hpc/setup/configure_mpi.sh /path/to/your/project
@@ -20,7 +20,7 @@ set -eo pipefail
 export OPENBLAS_NUM_THREADS=1
 export DRAC_MPILIB_DIR="$OCEAN_MPI_ROOT/lib"
 export DRAC_LIBMPI="$DRAC_MPILIB_DIR/libmpi.so"
-[[ -f "$DRAC_LIBMPI" ]] || { echo "ERROR: cannot find '$DRAC_LIBMPI'. Is the openmpi module loaded?"; exit 1; }
+[[ -f "$DRAC_LIBMPI" ]] || { echo "ERROR: cannot find '$DRAC_LIBMPI'. Is the MPI module loaded?"; exit 1; }
 
 echo "== 1. Packages in $PROJECT_DIR"
 julia --project="$PROJECT_DIR" -e '
@@ -36,17 +36,25 @@ julia --project="$PROJECT_DIR" -e '
     Pkg.update("OpenMPI_jll")
     Pkg.instantiate()'
 
-echo "== 2. MPI.jl -> system OpenMPI ($DRAC_MPILIB_DIR)"
-julia --project="$PROJECT_DIR" -e '
-    using MPIPreferences
-    MPIPreferences.use_system_binary(; extra_paths=[ENV["DRAC_MPILIB_DIR"]])'
+if [[ "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then        # Cray MPICH (Polaris): see setup/setup.sh
+    echo "== 2. MPI.jl -> system Cray MPICH ($DRAC_MPILIB_DIR)"
+    julia --project="$PROJECT_DIR" -e '
+        using MPIPreferences
+        MPIPreferences.use_system_binary(; vendor="cray", extra_paths=[ENV["DRAC_MPILIB_DIR"]])'
+    echo "== 3. (OpenMPI only: nothing to redirect for Cray MPICH)"
+else
+    echo "== 2. MPI.jl -> system OpenMPI ($DRAC_MPILIB_DIR)"
+    julia --project="$PROJECT_DIR" -e '
+        using MPIPreferences
+        MPIPreferences.use_system_binary(; extra_paths=[ENV["DRAC_MPILIB_DIR"]])'
 
-echo "== 3. OpenMPI_jll -> system OpenMPI library"
-julia --project="$PROJECT_DIR" -e '
-    using Preferences, OpenMPI_jll
-    set_preferences!(OpenMPI_jll, "libmpi_path" => ENV["DRAC_LIBMPI"]; force=true)'
-julia --project="$PROJECT_DIR" -e 'using OpenMPI_jll; println("   libmpi_path = ", OpenMPI_jll.libmpi_path)'
+    echo "== 3. OpenMPI_jll -> system OpenMPI library"
+    julia --project="$PROJECT_DIR" -e '
+        using Preferences, OpenMPI_jll
+        set_preferences!(OpenMPI_jll, "libmpi_path" => ENV["DRAC_LIBMPI"]; force=true)'
+    julia --project="$PROJECT_DIR" -e 'using OpenMPI_jll; println("   libmpi_path = ", OpenMPI_jll.libmpi_path)'
+fi
 
 echo "== 4. Precompile and check"
 julia --project="$PROJECT_DIR" -e 'using Pkg; Pkg.precompile(); using MPI; println("   imports OK")'
-echo "Done. libmpi_path above must be under $OCEAN_MPI_ROOT. Commit Project.toml and Manifest.toml, not LocalPreferences.toml."
+echo "Done. The MPI library above must be under $OCEAN_MPI_ROOT. Commit Project.toml and Manifest.toml, not LocalPreferences.toml."

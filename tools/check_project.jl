@@ -66,7 +66,9 @@ if uses_mpi
         binary = get(mp, "binary", "(not set)")
         binary == "system" ? ok("MPI.jl uses the system MPI") :
                              warn("MPIPreferences binary = $binary (expected \"system\")")
-        if isempty(lib)
+        if get(ENV, "OCEAN_MPI_FAMILY", "openmpi") == "mpich"
+            ok("Cray MPICH: OpenMPI_jll needs no redirect")
+        elseif isempty(lib)
             warn("OpenMPI_jll not redirected (NetCDF output + MPI may crash at MPI.Init)")
         elseif !isempty(mpiroot) && !startswith(lib, mpiroot)
             warn("OpenMPI_jll -> $lib, which is not this machine's MPI ($mpiroot).")

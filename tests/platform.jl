@@ -4,7 +4,7 @@
 #
 #   load          packages load (also Breeze, NumericalEarth), versions, GPU, MPI starts (all)
 #   grids         uniform / stretched-z / lat-lon / immersed grids on the GPU          (1 GPU)
-#   single_mpi    one MPI only, the system OpenMPI, with NetCDF loaded                 (all)
+#   single_mpi    one MPI only, the system's (OpenMPI or Cray MPICH), with NetCDF loaded (all)
 #   cuda_aware    a different GPU per rank (as Oceananigans picks it), GPU arrays through MPI (2+)
 #   halo          distributed ∂x equals the single-GPU result                          (2+ GPUs)
 #   output        NetCDF and JLD2 written and read back under MPI                      (all)
@@ -118,7 +118,9 @@ end
 run_test("single_mpi") do
     libs = filter(l -> occursin(r"libmpi\.so|libopen-pal|libopen-rte|/mca_", l), Libdl.dllist())
     foreign = filter(l -> occursin("/artifacts/", l), libs)
-    detail = isempty(foreign) ? "system OpenMPI only ($(get(ENV, "OPAL_PREFIX", "?")))" :
+    system = get(ENV, "OCEAN_MPI_FAMILY", "openmpi") == "mpich" ? "Cray MPICH ($(MPI.API.libmpi))" :
+                                                                  "OpenMPI ($(get(ENV, "OPAL_PREFIX", "?")))"
+    detail = isempty(foreign) ? "system $system only" :
                                 "Julia's own MPI loaded: $(first(foreign))"
     return pf(isempty(foreign)), detail
 end

@@ -22,7 +22,7 @@
 #     drac_mpi_init()
 
 using MPI
-import OpenMPI_jll
+import OpenMPI_jll      # on a Cray MPICH machine it loads nothing (no artifact for the MPICH ABI)
 
 """
     system_openmpi_prefix()
@@ -42,10 +42,11 @@ end
 """
     drac_mpi_init()
 
-Point OPAL_PREFIX at the system OpenMPI, then initialize MPI if it is not already.
+Point OPAL_PREFIX at the system OpenMPI, then initialize MPI if it is not already. On a Cray MPICH
+machine (Polaris: OCEAN_MPI_FAMILY=mpich) there is no OPAL_PREFIX to fix: it only initializes MPI.
 """
 function drac_mpi_init()
-    ENV["OPAL_PREFIX"] = system_openmpi_prefix()
+    get(ENV, "OCEAN_MPI_FAMILY", "openmpi") == "mpich" || (ENV["OPAL_PREFIX"] = system_openmpi_prefix())
     MPI.Initialized() || MPI.Init()
     return nothing
 end
