@@ -38,8 +38,10 @@ bash setup/setup_viz.sh        # plotting environment
 bash tools/check_env.sh        # should end with "All checks OK."
 ```
 
-In step 2 of `setup.sh`, `preloads` must list `libmpi_gtl_cuda.so`. If it is empty, the
-`craype-accel-nvidia80` module was not loaded (`env/polaris.sh` loads it).
+In step 2 of `setup.sh`, `preloads` must list the CUDA runtime (`libcudart.so.13`, from the `cuda`
+module) and then `libmpi_gtl_cuda.so`, both by full path. Cray's GPU library needs that runtime, and
+the `cuda` module does not put it on `LD_LIBRARY_PATH`; `env/polaris.sh` finds both
+(`OCEAN_MPI_PRELOADS`), after loading `cuda` and `craype-accel-nvidia80`.
 
 ## Running the tests (interactive job)
 

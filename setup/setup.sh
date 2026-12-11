@@ -44,6 +44,11 @@ if [[ "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then
     echo "== 2. MPI.jl -> system Cray MPICH ($MPILIB_DIR)"
     julia --project=. -e "using MPIPreferences
                           MPIPreferences.use_system_binary(; vendor=\"cray\", extra_paths=[\"$MPILIB_DIR\"])"
+    # Load the GPU library and the CUDA runtime it needs by full path (OCEAN_MPI_PRELOADS: env/polaris.sh).
+    [[ -n "${OCEAN_MPI_PRELOADS:-}" ]] || { echo "ERROR: OCEAN_MPI_PRELOADS not set (see the ocean_setup warning)"; exit 1; }
+    julia --project=. -e 'using Preferences, MPIPreferences
+        set_preferences!(MPIPreferences, "preloads" => split(ENV["OCEAN_MPI_PRELOADS"], ":"),
+                         "preloads_env_switch" => "MPICH_GPU_SUPPORT_ENABLED"; force=true)'
     julia --project=. -e 'using MPIPreferences; p = MPIPreferences
                           println("   libmpi = ", p.System.libmpi, ", abi = ", p.abi, ", preloads = ", p.System.preloads)'
     echo "== 3. (OpenMPI only: nothing to redirect for Cray MPICH)"

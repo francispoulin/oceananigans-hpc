@@ -22,6 +22,20 @@ module load cuda 2>/dev/null || echo "polaris.sh: could not load the cuda module
 module load craype-accel-nvidia80 2>/dev/null ||
     echo "polaris.sh: could not load craype-accel-nvidia80 (GPU-aware MPI needs it)" >&2
 
+# The GPU transfer library needs the CUDA runtime (libcudart.so.13), which the cuda module does not put
+# on LD_LIBRARY_PATH (Cray modules don't): `ldd libmpi_gtl_cuda.so` says "not found" (Dec 10). So
+# setup/setup.sh and configure_mpi.sh have MPI.jl load both by full path, the runtime first:
+# OCEAN_MPI_PRELOADS (":"-separated). LD_LIBRARY_PATH stays clean, so CUDA.jl keeps its own libraries.
+_polaris_gtl_dir="$(cc --cray-print-opts=all 2>/dev/null | tr ' ,' '\n' | sed -n 's/^-L\(.*gtl.*\)$/\1/p' | head -1)"
+_polaris_gtl="$_polaris_gtl_dir/libmpi_gtl_cuda.so"
+_polaris_cudart="$(readelf -d "$_polaris_gtl" 2>/dev/null | sed -n 's/.*NEEDED.*\[\(libcudart[^]]*\)\].*/\1/p')"
+if [[ -f "$_polaris_gtl" && -n "$_polaris_cudart" && -f "${CUDA_HOME:-}/lib64/$_polaris_cudart" ]]; then
+    export OCEAN_MPI_PRELOADS="$CUDA_HOME/lib64/$_polaris_cudart:$_polaris_gtl"
+else
+    echo "polaris.sh: could not find the GPU transfer library or its CUDA runtime (gtl='$_polaris_gtl', cudart='$_polaris_cudart', CUDA_HOME='${CUDA_HOME:-}')" >&2
+fi
+unset _polaris_gtl_dir _polaris_gtl _polaris_cudart
+
 # GPU buffers through MPI (CUDA-aware MPI). Also the switch MPIPreferences uses to load the
 # library above (its preloads_env_switch).
 export MPICH_GPU_SUPPORT_ENABLED=1

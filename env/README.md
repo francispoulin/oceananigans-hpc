@@ -21,6 +21,7 @@ Scripts in `setup/`, `jobs/` and `tools/` rely only on these, so a new machine n
 | `OCEAN_MACHINE` | short machine name, for messages and logs |
 | `OCEAN_MPI_FAMILY` | `openmpi` (Alliance, pelee/rondeau) or `mpich` (Cray MPICH, Polaris): decides how `setup/setup.sh` and `configure_mpi.sh` set up MPI, and how `tools/run_local.sh` launches ranks |
 | `OCEAN_MPI_ROOT` | installation prefix of the system MPI (contains `lib/libmpi.so`) |
+| `OCEAN_MPI_PRELOADS` | Cray MPICH only: libraries MPI.jl loads by full path before libmpi (the CUDA runtime, then `libmpi_gtl_cuda.so`) |
 | `OPAL_PREFIX` | OpenMPI only: set to `$OCEAN_MPI_ROOT` (see `src/drac_mpi.jl`); unset on Polaris |
 | `OCEAN_DEPOT` | the Julia depot (packages and compiled code) |
 | `JULIA_DEPOT_PATH` | `$OCEAN_DEPOT:`, set after loading modules: the trailing empty entry adds the depots bundled with Julia (its precompiled standard libraries), not `~/.julia`; in Trillium jobs a writable copy of the compiled files comes first |

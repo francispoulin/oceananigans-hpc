@@ -41,6 +41,11 @@ if [[ "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then        # Cray MPICH (Pola
     julia --project="$PROJECT_DIR" -e '
         using MPIPreferences
         MPIPreferences.use_system_binary(; vendor="cray", extra_paths=[ENV["DRAC_MPILIB_DIR"]])'
+    [[ -n "${OCEAN_MPI_PRELOADS:-}" ]] || { echo "ERROR: OCEAN_MPI_PRELOADS not set (see the ocean_setup warning)"; exit 1; }
+    julia --project="$PROJECT_DIR" -e '
+        using Preferences, MPIPreferences
+        set_preferences!(MPIPreferences, "preloads" => split(ENV["OCEAN_MPI_PRELOADS"], ":"),
+                         "preloads_env_switch" => "MPICH_GPU_SUPPORT_ENABLED"; force=true)'
     echo "== 3. (OpenMPI only: nothing to redirect for Cray MPICH)"
 else
     echo "== 2. MPI.jl -> system OpenMPI ($DRAC_MPILIB_DIR)"
