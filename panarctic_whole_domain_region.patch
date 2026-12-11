@@ -1,0 +1,61 @@
+From be13ad6b78b668ce1fbeb012128218f28932156e Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Fri, 11 Dec 2026 09:30:57 -0500
+Subject: [PATCH] Split grid: the region of the whole domain on every rank (the
+ parent's sea floor is regridded on the whole grid)
+
+---
+ distributed_bounding_box.jl | 14 ++++++++++++++
+ setup.jl                    |  1 +
+ volume_control.jl           |  2 +-
+ 3 files changed, 16 insertions(+), 1 deletion(-)
+ create mode 100644 distributed_bounding_box.jl
+
+diff --git a/distributed_bounding_box.jl b/distributed_bounding_box.jl
+new file mode 100644
+index 0000000..3f317c4
+--- /dev/null
++++ b/distributed_bounding_box.jl
+@@ -0,0 +1,14 @@
++# NumericalEarth's BoundingBox of an OrthogonalSphericalShellGrid covers only this rank's piece of a split grid.
++# nested_ocean_model reads the parent's sea floor over that box and regrids it onto the whole grid (regrid_bathymetry
++# works on the global grid when the grid is split), which reads outside the data. Here the box covers the whole domain
++# on every rank, as BoundingBox already does for other grids; the strips along the sides (`i` or `j` given) stay this
++# rank's own. To go to NumericalEarth.
++using NumericalEarth.DataWrangling: DataWrangling
++
++function DataWrangling.BoundingBox(grid::DistributedConformalConicGrid; padding = 0, i = nothing, j = nothing)
++    isnothing(i) && isnothing(j) &&
++        return DataWrangling.BoundingBox(DistributedComputations.reconstruct_global_grid(grid); padding)
++    i = something(i, 1:size(grid, 1) + 1)
++    j = something(j, 1:size(grid, 2) + 1)
++    return invoke(DataWrangling.BoundingBox, Tuple{OrthogonalSphericalShellGrid}, grid; padding, i, j)
++end
+diff --git a/setup.jl b/setup.jl
+index 5cd3d2d..81dce9c 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -12,6 +12,7 @@ using Dates, CUDA
+ using CopernicusMarine   # enables the GLORYS download extension
+ using Oceananigans.DistributedComputations: Distributed, Partition, global_barrier
+ include("distributed_conformal_conic_grid.jl")   # until Oceananigans has it (CliMA/Oceananigans.jl, fjp/distributed-conformal-conic-grid)
++include("distributed_bounding_box.jl")         # the region of the whole domain on every rank (NumericalEarth)
+ 
+ # Several GPUs (or CPUs): [parallel] partition = [Px, Py] splits the grid into Px × Py pieces, one per MPI rank, when
+ # launched on Px × Py ranks (e.g. oceananigans-hpc's tools/run_local.sh --gpus 4). Started as a single process (the
+diff --git a/volume_control.jl b/volume_control.jl
+index c6f178b..bb345b0 100644
+--- a/volume_control.jl
++++ b/volume_control.jl
+@@ -62,7 +62,7 @@ end
+ 
+ function GLORYSVolumeTarget(net_inflow, child, parent_η, relaxation_time, tendency)
+     arch   = architecture(child.grid)
+-    grid   = on_architecture(CPU(), child.grid)
++    grid   = on_architecture(CPU(), child.grid.underlying_grid)   # the immersed grid of a rank does not move to the CPU
+     Nx, Ny = size(grid)[1:2]
+     bottom = Array(interior(bottom_height_field(child.grid)))[:, :, 1]
+     area   = [bottom[i, j] < 0 ? Azᶜᶜᶜ(i, j, 1, grid) : 0.0 for i in 1:Nx, j in 1:Ny]
+-- 
+2.43.0
+
