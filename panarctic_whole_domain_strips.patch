@@ -1,0 +1,56 @@
+From 753bee68ec188b2d72ae05f62df50f6b4a817d0b Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Fri, 11 Dec 2026 09:39:41 -0500
+Subject: [PATCH] Split grid: the strips of the parent along the open sides are
+ those of the whole domain; split in x only for now
+
+---
+ README.md                   | 2 +-
+ distributed_bounding_box.jl | 7 +++++++
+ setup.jl                    | 2 ++
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index 0c37823..16eb581 100644
+--- a/README.md
++++ b/README.md
+@@ -61,7 +61,7 @@ for the machine, stacked behind this one, e.g. [oceananigans-hpc](https://github
+ 
+ ```bash
+ export JULIA_LOAD_PATH="@:$OCEAN_HPC_ROOT:@stdlib"   # its MPI settings; the packages still come from this Manifest
+-bash $OCEAN_HPC_ROOT/tools/run_local.sh --gpus 4 panarctic.jl config_myname.toml  # with partition = [2, 2] or [4, 1]
++bash $OCEAN_HPC_ROOT/tools/run_local.sh --gpus 4 panarctic.jl config_myname.toml  # with partition = [4, 1] (in x only, for now)
+ ```
+ 
+ `OpenMPI_jll` stays at 4.1 (`[compat]`), the version of the system OpenMPI that it is redirected to on OpenMPI machines.
+diff --git a/distributed_bounding_box.jl b/distributed_bounding_box.jl
+index 3f317c4..a12c560 100644
+--- a/distributed_bounding_box.jl
++++ b/distributed_bounding_box.jl
+@@ -12,3 +12,10 @@ function DataWrangling.BoundingBox(grid::DistributedConformalConicGrid; padding
+     j = something(j, 1:size(grid, 2) + 1)
+     return invoke(DataWrangling.BoundingBox, Tuple{OrthogonalSphericalShellGrid}, grid; padding, i, j)
+ end
++
++# The strips along the open sides, where the parent (GLORYS) is read: those of the whole domain, the same on every rank.
++# Only rank 0 downloads (NumericalEarth's download runs under @root), so every rank must ask for the same files; each
++# rank then interpolates the strip onto its own part of the side. With a split in x only ([parallel] partition =
++# [Px, 1]) every rank holds both open sides (south and north) and asks for them in the same order.
++DataWrangling.boundary_strip_regions(grid::DistributedConformalConicGrid, width, padding) =
++    DataWrangling.boundary_strip_regions(DistributedComputations.reconstruct_global_grid(grid), width, padding)
+diff --git a/setup.jl b/setup.jl
+index 81dce9c..321c620 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -19,6 +19,8 @@ include("distributed_bounding_box.jl")         # the region of the whole domain
+ # plotting and analysis scripts), the grid is not split. Default [1, 1].
+ Px, Py = get(get(config, "parallel", Dict{String, Any}()), "partition", [1, 1])
+ launched_ranks = parse(Int, get(ENV, "OMPI_COMM_WORLD_SIZE", get(ENV, "PMI_SIZE", get(ENV, "SLURM_NTASKS", "1"))))
++Py == 1 || launched_ranks == 1 ||
++    error("[parallel] partition = [Px, 1] for now: with a split in y, the ranks would ask for different strips of the parent, which only rank 0 downloads (distributed_bounding_box.jl)")
+ device_architecture = config["architecture"] == "GPU" ? GPU() : CPU()
+ arch = Px * Py == 1 || launched_ranks == 1 ? device_architecture :
+        Distributed(device_architecture; partition = Partition(Px, Py))
+-- 
+2.43.0
+
