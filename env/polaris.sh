@@ -16,7 +16,9 @@ _polaris_depot="${JULIA_DEPOT_PATH%%:*}"      # remember the user's depot before
 # craype-accel-nvidia80 (A100) makes the Cray compiler wrapper link the GPU transfer library
 # (libmpi_gtl_cuda). setup/setup.sh asks the wrapper which libraries it links
 # (MPIPreferences.use_system_binary(vendor="cray")) and has Julia load that library before libmpi;
-# without it Cray MPICH refuses GPU buffers.
+# without it Cray MPICH refuses GPU buffers. It requires a cuda module first ("At least one of these
+# module(s) must be loaded: cuda >= 11.0", Dec 10): the default, cuda/13.0, matches the driver (580, CUDA 13.0).
+module load cuda 2>/dev/null || echo "polaris.sh: could not load the cuda module" >&2
 module load craype-accel-nvidia80 2>/dev/null ||
     echo "polaris.sh: could not load craype-accel-nvidia80 (GPU-aware MPI needs it)" >&2
 
