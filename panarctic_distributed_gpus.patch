@@ -1,0 +1,491 @@
+From 431d1d9ec249f9542b4968c2d2d4c77209e758fc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:32:52 -0500
+Subject: [PATCH] Run on several GPUs: [parallel] partition splits the grid
+ (distributed ConformalConicGrid)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- setup.jl: Distributed(GPU) with Partition(Px, Py) when launched on Px × Py MPI ranks; the bathymetry is regridded
+  once on the whole grid (rank 0 first, filling the cache) and each rank keeps its piece
+- distributed_conformal_conic_grid.jl: the split grid, until Oceananigans has it (fjp/distributed-conformal-conic-grid)
+- volume_control.jl: wet area, domain means and freshwater summed over ranks; GLORYS read per rank
+- panarctic.jl: config copied by rank 0; the monitor and online transports, which need the whole grid, off with a
+  warning on a split grid
+- config.toml [parallel], README "Several GPUs", LocalPreferences.toml ignored
+---
+ .gitignore                          |   2 +
+ README.md                           |  16 +++
+ config.toml                         |   4 +
+ distributed_conformal_conic_grid.jl | 210 ++++++++++++++++++++++++++++
+ panarctic.jl                        |  23 ++-
+ setup.jl                            |  40 ++++--
+ volume_control.jl                   |  15 +-
+ 7 files changed, 286 insertions(+), 24 deletions(-)
+ create mode 100644 distributed_conformal_conic_grid.jl
+
+diff --git a/.gitignore b/.gitignore
+index b78401e..9d29dc6 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,6 @@
+ paths_local.toml
++# This machine's MPI library (MPIPreferences)
++LocalPreferences.toml
+ 
+ # Test runs (test/runtests.jl, test/real_data.jl) and coverage
+ test/work/
+diff --git a/README.md b/README.md
+index 59acf2e..7e88e85 100644
+--- a/README.md
++++ b/README.md
+@@ -52,6 +52,22 @@ Each run has an experiment name (`experiment` in the config). Its output goes to
+ 
+ To continue a run from its latest checkpoint, set `restart = true` and run again with the same experiment name. The run still ends at `end_date`.
+ 
++## Several GPUs
++
++`[parallel] partition = [Px, Py]` splits the grid into Px × Py pieces, one GPU (MPI rank) each, when `panarctic.jl` is
++launched on Px × Py ranks; started as a single process (as the plotting and analysis scripts are), the grid is not
++split. Each machine needs its MPI library set once, which writes `LocalPreferences.toml` (not in the repo), e.g. with
++[oceananigans-hpc](https://github.com/francispoulin/oceananigans-hpc):
++
++```bash
++bash $OCEAN_HPC_ROOT/setup/configure_mpi.sh .                                   # once per machine
++bash $OCEAN_HPC_ROOT/tools/run_local.sh --gpus 4 panarctic.jl config_myname.toml  # with partition = [2, 2] or [4, 1]
++```
++
++The split grid comes from `distributed_conformal_conic_grid.jl` until Oceananigans has it. Not yet on a split grid: the
++monitor (`[output] monitor_hours`) and the online transports, which are switched off with a warning, and the analysis and
++plotting scripts, which read one output file (a split run writes one per rank, `_rank0`, `_rank1`, ...).
++
+ ## Transports
+ 
+ Volume, heat, salt and freshwater transports through Fram Strait, the Barents Sea Opening, Bering Strait and Davis Strait (positive into the Arctic), through the Greenland-Scotland Ridge west of Iceland (`denmark_strait`), east of it (`iceland_scotland`) and from Scotland to Norway (`north_sea`) (positive north into the Nordic Seas), in Sv, TW, kg/s and Sv, and through the two open boundaries (`atlantic_boundary`, `pacific_boundary`; positive into the domain). The sections are defined in `sections.toml` as longitude/latitude waypoints, the same for every run; `sections = [...]` in `[transports]` picks some of them. They also bound the PAN regions (Fram Strait and the Greenland-Scotland Ridge). They don't depend on the grid: the faces they cross are found on whatever grid the run uses. Both ends of a section should be on land; a warning says when one isn't. Heat and freshwater are relative to `reference_temperature` and `reference_salinity`.
+diff --git a/config.toml b/config.toml
+index 4d90940..f2cd8da 100644
+--- a/config.toml
++++ b/config.toml
+@@ -9,6 +9,10 @@
+ architecture = "GPU"   # "GPU" or "CPU"
+ experiment   = "test"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
+ 
++[parallel]
++partition = [1, 1]   # [Px, Py]: split the grid into Px × Py pieces, one GPU (MPI rank) each, when launched on Px × Py
++                     # ranks (README, "Several GPUs"); [1, 1]: one GPU
++
+ [grid]
+ spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
+ Nz         = 20     # vertical levels
+diff --git a/distributed_conformal_conic_grid.jl b/distributed_conformal_conic_grid.jl
+new file mode 100644
+index 0000000..d43f2a0
+--- /dev/null
++++ b/distributed_conformal_conic_grid.jl
+@@ -0,0 +1,210 @@
++# ConformalConicGrid on a Distributed architecture: each rank builds its own piece of the global grid.
++#
++# Oceananigans (0.118.3, and main on 2026-12-10) has no distributed ConformalConicGrid: given a Distributed
++# architecture, ConformalConicGrid builds the full grid on every rank, and on_architecture(::Distributed, grid)
++# copies the full grid to every rank. This file adds the missing method, the way Oceananigans' distributed
++# TripolarGrid does for the same grid family, until it is proposed upstream (to
++# src/OrthogonalSphericalShellGrids/distributed_conformal_conic_grid.jl, written so that it can move there as is).
++#
++# How: the conformal conic map is analytic. Cell i's x-node is x₁ + (i - ½)Δx, so the piece of a rank whose first
++# cell is global cell i₀ + 1 is the same map with x₁ shifted by i₀ Δx (y likewise). Each rank fills its coordinates
++# and metrics, halos included, from its shifted map: the halos then hold the neighbours' values (to round-off: the
++# shifted x₁ is rounded once), with no communication. The partition can be in x, y or both (not z).
++#
++#     arch = Distributed(GPU(); partition = Partition(4, 2))
++#     grid = ConformalConicGrid(arch; size = (Nx, Ny, Nz), x, y, z, ...)   # Nx, Ny: global sizes, as serially
++#
++# Also here, for the distributed grid: with_halo (used by SplitExplicitFreeSurface to widen the halos), similar,
++# with_number_type, reconstruct_global_grid (the serial global grid, e.g. for regridding the bathymetry once) and
++# constructor_arguments (the rank's own piece as a serial grid).
++
++using Oceananigans
++using Oceananigans.Architectures: architecture, child_architecture
++using Oceananigans.DistributedComputations: DistributedComputations, Distributed, insert_connected_topology,
++                                            local_size, concatenate_local_sizes
++using Oceananigans.Grids: Grids, OrthogonalSphericalShellGrid, Bounded, halo_size, topology
++using Oceananigans.OrthogonalSphericalShellGrids: OrthogonalSphericalShellGrids, ConformalConic, ConformalConicGrid
++
++const _CCG = OrthogonalSphericalShellGrids
++
++const DistributedConformalConicGrid{FT, TX, TY, TZ, Z, CC, FC, CF, FF} =
++    OrthogonalSphericalShellGrid{FT, TX, TY, TZ, Z, <:ConformalConic, CC, FC, CF, FF, <:Distributed}
++
++# The global map, exactly as the serial constructor builds it (upstream: factor this out of ConformalConicGrid and
++# call it from both constructors).
++function conformal_conic_mapping(FT, global_size;
++                                 center = nothing,
++                                 spacing = nothing,
++                                 extent = nothing,
++                                 x = nothing,
++                                 y = nothing,
++                                 standard_parallel = nothing,
++                                 standard_parallels = nothing,
++                                 central_longitude = nothing,
++                                 latitude_of_origin = nothing,
++                                 false_easting = 0,
++                                 false_northing = 0,
++                                 radius = Oceananigans.defaults.planet_radius)
++
++    if !isnothing(center)
++        center = _CCG.validate_conformal_conic_center(center, FT)
++    end
++
++    if isnothing(central_longitude)
++        isnothing(center) && throw(ArgumentError("central_longitude is required when center is not supplied."))
++        central_longitude = center[1]
++    end
++
++    if isnothing(latitude_of_origin)
++        isnothing(center) && throw(ArgumentError("latitude_of_origin is required when center is not supplied."))
++        latitude_of_origin = center[2]
++    end
++
++    projection = (; standard_parallel, standard_parallels, central_longitude, latitude_of_origin,
++                    false_easting, false_northing, radius)
++
++    temporary_map = ConformalConic(FT; projection..., x₁ = zero(FT), y₁ = zero(FT), Δx = one(FT), Δy = one(FT))
++    x₁, y₁, Δx, Δy = _CCG.parse_conformal_conic_domain(FT, temporary_map, global_size; x, y, center, extent, spacing)
++
++    return ConformalConic(FT; projection..., x₁, y₁, Δx, Δy)
++end
++
++# The same map with its first cell moved by (i₀, j₀) cells
++shift_conformal_conic(m::ConformalConic{FT}, i₀, j₀) where FT =
++    ConformalConic{FT}(m.central_longitude, m.latitude_of_origin, m.standard_parallel_1, m.standard_parallel_2,
++                       m.false_easting, m.false_northing, m.radius, m.cone_constant, m.scale_constant,
++                       m.origin_radius, m.x₁ + i₀ * m.Δx, m.y₁ + j₀ * m.Δy, m.Δx, m.Δy)
++
++# Index of a rank's first cell minus one, in each direction (no communication: the sizes of the ranks before it,
++# which `local_size` gives without the remainder that only the last rank takes)
++function rank_offsets(arch::Distributed, global_size)
++    Nx, Ny, _ = global_size
++    ri, rj, _ = arch.local_index
++    i₀ = sum((local_size(Nx, arch.partition.x, r) for r in 1:ri-1); init = 0)
++    j₀ = sum((local_size(Ny, arch.partition.y, r) for r in 1:rj-1); init = 0)
++    return i₀, j₀
++end
++
++# A rank's piece: a serial grid on the child architecture, with the rank's topology, filled from the shifted map,
++# then given the Distributed architecture (as distribute_tripolar_grid does). The metric kernel fills the
++# reciprocal metrics too; the outer constructor recomputes them from the metrics, with the same values.
++function local_conformal_conic_grid(arch::Distributed, FT, local_map, local_sz, halo, local_topology, z)
++    child_arch = child_architecture(arch)
++    LX, LY, LZ = local_topology
++    nx, ny, nz = local_sz
++    Hx, Hy, Hz = halo
++
++    piece = OrthogonalSphericalShellGrid(child_arch, FT; size = local_sz, z, radius = local_map.radius,
++                                         halo, topology = local_topology, conformal_mapping = local_map)
++
++    _CCG.fill_conformal_conic_coordinates_and_metrics!(piece)
++
++    return OrthogonalSphericalShellGrid{LX, LY, LZ}(arch, nx, ny, nz, Hx, Hy, Hz, piece.Lz,
++                                                    piece.λᶜᶜᵃ, piece.λᶠᶜᵃ, piece.λᶜᶠᵃ, piece.λᶠᶠᵃ,
++                                                    piece.φᶜᶜᵃ, piece.φᶠᶜᵃ, piece.φᶜᶠᵃ, piece.φᶠᶠᵃ,
++                                                    piece.z,
++                                                    piece.Δxᶜᶜᵃ, piece.Δxᶠᶜᵃ, piece.Δxᶜᶠᵃ, piece.Δxᶠᶠᵃ,
++                                                    piece.Δyᶜᶜᵃ, piece.Δyᶠᶜᵃ, piece.Δyᶜᶠᵃ, piece.Δyᶠᶠᵃ,
++                                                    piece.Azᶜᶜᵃ, piece.Azᶠᶜᵃ, piece.Azᶜᶠᵃ, piece.Azᶠᶠᵃ,
++                                                    piece.radius, local_map)
++end
++
++"""
++    ConformalConicGrid(arch::Distributed, FT = Oceananigans.defaults.FloatType; size, z, kw...)
++
++Return this rank's piece of the `ConformalConicGrid` that the same arguments give on a serial architecture.
++`size` is the global size. The partition may be in x, y or both, not in z.
++"""
++function _CCG.ConformalConicGrid(arch::Distributed,
++                                 FT::DataType = Oceananigans.defaults.FloatType;
++                                 size,
++                                 z,
++                                 halo = nothing,
++                                 topology = (Bounded, Bounded, Bounded),
++                                 warn = true,
++                                 projection...)
++
++    _, _, Rz = arch.ranks
++    Rz == 1 || throw(ArgumentError("ConformalConicGrid: a partition in z is not supported."))
++
++    TX, TY, TZ = _CCG.validate_conformal_conic_topology(topology)
++    global_sz  = Grids.validate_size(TX, TY, TZ, size)
++    halo       = Grids.validate_halo(TX, TY, TZ, global_sz, halo)
++    z          = Grids.validate_dimension_specification(TZ, z, :z, global_sz[3], FT)
++
++    global_map = conformal_conic_mapping(FT, global_sz; projection...)
++    _CCG.validate_conformal_conic_projected_domain(global_map, global_sz; warn = warn && arch.local_rank == 0)
++
++    Rx, Ry, _  = arch.ranks
++    ri, rj, _  = arch.local_index
++    local_topology = (insert_connected_topology(TX, Rx, ri), insert_connected_topology(TY, Ry, rj), TZ)
++
++    local_sz = local_size(arch, global_sz)
++    i₀, j₀   = rank_offsets(arch, global_sz)
++    local_map = shift_conformal_conic(global_map, i₀, j₀)
++
++    return local_conformal_conic_grid(arch, FT, local_map, local_sz, halo, local_topology, z)
++end
++
++# The same piece with other halos, or another number type: rebuilt from the rank's own map, with no
++# communication and without going through the global grid. (The serial with_halo and similar would treat the
++# piece as a whole grid.)
++function rebuild(grid::DistributedConformalConicGrid; FT = eltype(grid), halo = halo_size(grid))
++    m = grid.conformal_mapping
++    local_map = ConformalConic{FT}(map(f -> convert(FT, getfield(m, f)), fieldnames(ConformalConic))...)
++    z = Grids.validate_dimension_specification(topology(grid, 3), Grids.cpu_face_constructor_z(grid), :z, size(grid, 3), FT)
++    return local_conformal_conic_grid(architecture(grid), FT, local_map, size(grid), halo, topology(grid), z)
++end
++
++function Grids.with_halo(new_halo, grid::DistributedConformalConicGrid)
++    halo = length(new_halo) == 3 ? new_halo : (new_halo..., halo_size(grid)[3])
++    return rebuild(grid; halo)
++end
++
++Base.similar(grid::DistributedConformalConicGrid) = rebuild(grid)
++Grids.with_number_type(FT, grid::DistributedConformalConicGrid) = rebuild(grid; FT)
++
++# The rank's piece as a serial grid (e.g. what a per-rank output file describes)
++function Grids.constructor_arguments(grid::DistributedConformalConicGrid)
++    m = grid.conformal_mapping
++    FT = eltype(grid)
++    args = _CCG.OrderedDict(:architecture => child_architecture(architecture(grid)), :number_type => FT)
++    kwargs = Dict(:size => size(grid),
++                  :halo => halo_size(grid),
++                  :x => (m.x₁, m.x₁ + convert(FT, grid.Nx) * m.Δx),
++                  :y => (m.y₁, m.y₁ + convert(FT, grid.Ny) * m.Δy),
++                  :z => Grids.cpu_face_constructor_z(grid),
++                  :topology => (Bounded, Bounded, topology(grid, 3)),
++                  :standard_parallels => (_CCG.radians_to_degrees(FT, m.standard_parallel_1),
++                                          _CCG.radians_to_degrees(FT, m.standard_parallel_2)),
++                  :central_longitude => _CCG.radians_to_degrees(FT, m.central_longitude),
++                  :latitude_of_origin => _CCG.radians_to_degrees(FT, m.latitude_of_origin),
++                  :false_easting => m.false_easting,
++                  :false_northing => m.false_northing,
++                  :radius => m.radius)
++    return args, kwargs
++end
++
++# The serial global grid on the child architecture (collective: every rank must call it)
++function DistributedComputations.reconstruct_global_grid(grid::DistributedConformalConicGrid)
++    arch = architecture(grid)
++    FT = eltype(grid)
++    Nx, Ny, Nz = map(sum, concatenate_local_sizes(size(grid), arch))
++    i₀, j₀ = rank_offsets(arch, (Nx, Ny, Nz))
++    m = shift_conformal_conic(grid.conformal_mapping, -i₀, -j₀)
++    return ConformalConicGrid(child_architecture(arch), FT;
++                              size = (Nx, Ny, Nz),
++                              halo = halo_size(grid),
++                              x = (m.x₁, m.x₁ + convert(FT, Nx) * m.Δx),
++                              y = (m.y₁, m.y₁ + convert(FT, Ny) * m.Δy),
++                              z = Grids.cpu_face_constructor_z(grid),
++                              topology = (Bounded, Bounded, topology(grid, 3)),
++                              standard_parallels = (_CCG.radians_to_degrees(FT, m.standard_parallel_1),
++                                                    _CCG.radians_to_degrees(FT, m.standard_parallel_2)),
++                              central_longitude = _CCG.radians_to_degrees(FT, m.central_longitude),
++                              latitude_of_origin = _CCG.radians_to_degrees(FT, m.latitude_of_origin),
++                              false_easting = m.false_easting,
++                              false_northing = m.false_northing,
++                              radius = m.radius,
++                              warn = false)
++end
+diff --git a/panarctic.jl b/panarctic.jl
+index 39a7927..fd073de 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -21,10 +21,13 @@ include("transports.jl")
+ include("volume_control.jl")
+ include("monitor.jl")
+ 
+-# Keep the config and folders of this run with its output (replacing those of an earlier run of the same experiment)
+-isfile(run_config_file) && samefile(config_file, run_config_file) || cp(config_file, run_config_file; force = true)
+-isfile(run_paths_file) && samefile(paths_file, run_paths_file) || cp(paths_file, run_paths_file; force = true)
+-cp(joinpath(@__DIR__, "sections.toml"), joinpath(output_dir, "sections.toml"); force = true)   # the transport sections
++# Keep the config and folders of this run with its output (replacing those of an earlier run of the same experiment);
++# on a split grid, rank 0 does it
++if rank == 0
++    isfile(run_config_file) && samefile(config_file, run_config_file) || cp(config_file, run_config_file; force = true)
++    isfile(run_paths_file) && samefile(paths_file, run_paths_file) || cp(paths_file, run_paths_file; force = true)
++    cp(joinpath(@__DIR__, "sections.toml"), joinpath(output_dir, "sections.toml"); force = true)   # the transport sections
++end
+ @info "Experiment \"$experiment\": output in $output_dir, config, folders and sections copied to $output_dir"
+ 
+ using Oceananigans.BoundaryConditions: ObliqueRadiation, TracerReservoir
+@@ -279,6 +282,11 @@ add_callback!(simulation, ice_progress, TimeInterval(1hours))
+ # GLORYS's free surface over the whole domain (2D, small), for the volume control and the monitor; the run itself
+ # holds GLORYS only on strips along the open sides
+ monitor_hours = get(config["output"], "monitor_hours", 0)
++# The monitor and the online transports need the whole grid on one rank (global indices and sums): off when it is split
++if arch isa Distributed && monitor_hours > 0
++    @warn "[output] monitor_hours: the monitor does not run on a split grid yet; it is off for this run"
++    monitor_hours = 0
++end
+ if net_inflow isa Ref || monitor_hours > 0
+     parent_η = parent_free_surface(grid, dataset, (start_date, end_date + Day(1)); dir_kw...)
+ end
+@@ -331,7 +339,12 @@ end
+ # Transports through the sections in [transports] and the open boundaries (transports.jl): computed every time step and
+ # averaged over the same interval, so they include the covariance of velocity and tracers within each average, which
+ # transports computed offline from the averaged fields (analysis/transports.jl) miss.
+-if get(transport_settings(config), "online", false)
++online_transports = get(transport_settings(config), "online", false)
++if online_transports && arch isa Distributed
++    @warn "[transports] online: the online transports do not run on a split grid yet; they are off for this run"
++    online_transports = false
++end
++if online_transports
+     # On the child's grid, which the model runs on (Open sides, bathymetry blended toward GLORYS near them)
+     sections = vcat(gateway_sections(child.grid, config), boundary_sections(child.grid))
+     ρ₀, cₚ = reference_density(ocean), heat_capacity(ocean)
+diff --git a/setup.jl b/setup.jl
+index 1b76c6d..5cd3d2d 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -10,8 +10,18 @@ using Oceananigans.Architectures: on_architecture
+ using NumericalEarth.DataWrangling: GEBCO2026, ETOPO2022   # not exported by NumericalEarth
+ using Dates, CUDA
+ using CopernicusMarine   # enables the GLORYS download extension
++using Oceananigans.DistributedComputations: Distributed, Partition, global_barrier
++include("distributed_conformal_conic_grid.jl")   # until Oceananigans has it (CliMA/Oceananigans.jl, fjp/distributed-conformal-conic-grid)
+ 
+-arch = config["architecture"] == "GPU" ? GPU() : CPU()
++# Several GPUs (or CPUs): [parallel] partition = [Px, Py] splits the grid into Px × Py pieces, one per MPI rank, when
++# launched on Px × Py ranks (e.g. oceananigans-hpc's tools/run_local.sh --gpus 4). Started as a single process (the
++# plotting and analysis scripts), the grid is not split. Default [1, 1].
++Px, Py = get(get(config, "parallel", Dict{String, Any}()), "partition", [1, 1])
++launched_ranks = parse(Int, get(ENV, "OMPI_COMM_WORLD_SIZE", get(ENV, "PMI_SIZE", get(ENV, "SLURM_NTASKS", "1"))))
++device_architecture = config["architecture"] == "GPU" ? GPU() : CPU()
++arch = Px * Py == 1 || launched_ranks == 1 ? device_architecture :
++       Distributed(device_architecture; partition = Partition(Px, Py))
++rank = arch isa Distributed ? arch.local_rank : 0
+ 
+ # ## Grid
+ #
+@@ -25,16 +35,13 @@ spacing = config["grid"]["spacing_km"] * kilometers
+ z       = ExponentialDiscretization(Nz, -depth, 0; scale = depth/4, mutable = true)
+ 
+ (x₁, x₂), (y₁, y₂) = domain_x, domain_y
+-underlying_grid = ConformalConicGrid(arch;
+-                                     size = (round(Int, (x₂ - x₁) / spacing), round(Int, (y₂ - y₁) / spacing), Nz),
+-                                     x    = (x₁, x₂),
+-                                     y    = (y₁, y₂),
+-                                     domain_projection...,
+-                                     z,
+-                                     halo = (7, 7, 7))
++grid_kw = (; size = (round(Int, (x₂ - x₁) / spacing), round(Int, (y₂ - y₁) / spacing), Nz),
++             x = (x₁, x₂), y = (y₁, y₂), domain_projection..., z, halo = (7, 7, 7))
++underlying_grid = ConformalConicGrid(arch; grid_kw...)
+ 
+-Nx, Ny = size(underlying_grid)[1:2]
+-@info "Grid: $Nx × $Ny × $Nz, largest spacing $(spacing / 1e3) km"
++Nx, Ny = size(underlying_grid)[1:2]   # this rank's piece (the whole grid on one GPU)
++@info "Grid: $(grid_kw.size[1]) × $(grid_kw.size[2]) × $Nz, largest spacing $(spacing / 1e3) km" *
++      (arch isa Distributed ? ", split $Px × $Py: rank $rank has $Nx × $Ny" : "")
+ 
+ # Bathymetry ([grid] bathymetry), regridded on a CPU copy of the grid (the global file would otherwise go to the GPU:
+ # ~28 GB for GEBCO, too much for 40 GB cards):
+@@ -46,9 +53,9 @@ Nx, Ny = size(underlying_grid)[1:2]
+ # The cache does not depend on the architecture, so CPU and GPU runs share it.
+ include("glorys_bathymetry.jl")   # glorys_bottom_height; included here, not in the `if` below (world age)
+ bathymetry_kw = (; minimum_depth = 15, interpolation_passes = 2, major_basins = 1)
+-cpu_grid      = on_architecture(CPU(), underlying_grid)
++cpu_grid      = ConformalConicGrid(CPU(); grid_kw...)   # the whole grid, also when split: regridded once, then sliced
+ bathymetry    = get(config["grid"], "bathymetry", "GEBCO2026")
+-bottom_height = if bathymetry == "GEBCO2026"
++global_bottom_height() = if bathymetry == "GEBCO2026"
+     regrid_bathymetry(cpu_grid, Metadatum(:bottom_height; dataset = GEBCO2026(), dir_kw...); bathymetry_kw...)
+ elseif bathymetry == "ETOPO"
+     regrid_bathymetry(cpu_grid, Metadatum(:bottom_height; dataset = ETOPO2022(), dir_kw...); bathymetry_kw...)
+@@ -58,13 +65,20 @@ else
+     error("[grid] bathymetry must be \"GEBCO2026\", \"ETOPO\" or \"GLORYS\", not \"$bathymetry\"")
+ end
+ 
++# Split: rank 0 regrids first (and fills the cache), then the others read it; each keeps its own piece
++rank == 0 && (bottom_height = global_bottom_height())
++arch isa Distributed && global_barrier()
++rank == 0 || (bottom_height = global_bottom_height())
++i₀, j₀ = arch isa Distributed ? rank_offsets(arch, grid_kw.size) : (0, 0)
++
+ # Bottom cells ([grid] bottom): "partial" (default) cuts the bottom cell at the sea floor; "full" uses whole cells
+ # (the sea floor moves to the nearest cell face). The bottom jets that partial cells allowed (Oceananigans issue #6532)
+ # are fixed in Oceananigans since #6538.
+ bottom_kind = get(config["grid"], "bottom", "partial")
+ bottom_kind in ("partial", "full") || error("[grid] bottom must be \"partial\" or \"full\", not \"$bottom_kind\"")
+ Bottom = bottom_kind == "full" ? GridFittedBottom : PartialCellBottom
+-grid = ImmersedBoundaryGrid(underlying_grid, Bottom(Array(interior(bottom_height, :, :, 1))); active_cells_map = true)
++grid = ImmersedBoundaryGrid(underlying_grid, Bottom(Array(interior(bottom_height, i₀+1:i₀+Nx, j₀+1:j₀+Ny, 1)));
++                            active_cells_map = true)
+ @info "Bathymetry: $bathymetry, $bottom_kind bottom cells"
+ 
+ # ## Dates
+diff --git a/volume_control.jl b/volume_control.jl
+index 69d7097..c6f178b 100644
+--- a/volume_control.jl
++++ b/volume_control.jl
+@@ -21,6 +21,8 @@
+ # per length, 1 a uniform velocity (NEMO, ROMS), ½ a uniform shift of the exterior η in Flather.
+ 
+ using Oceananigans.Operators: Azᶜᶜᶜ
++using Oceananigans.Architectures: architecture, child_architecture
++using Oceananigans.DistributedComputations: all_reduce   # sums over the ranks of a split grid (the value itself on one)
+ using Oceananigans.ImmersedBoundaries: bottom_height_field
+ using Oceananigans.OutputReaders: Clamp
+ using NumericalEarth.DataWrangling: bracketing_dates, default_horizontal_padding
+@@ -40,7 +42,7 @@ function parent_free_surface(grid, dataset, dates; dir_kw...)
+     region   = BoundingBox(grid.underlying_grid; padding = default_horizontal_padding(dataset))
+     native   = bracketing_dates(dataset, :free_surface, dates)
+     metadata = Metadata(:free_surface; dataset, dates = native, region, dir_kw...)
+-    return FieldTimeSeries(metadata, Oceananigans.Architectures.architecture(grid);
++    return FieldTimeSeries(metadata, child_architecture(architecture(grid));   # each rank reads over its own piece
+                            time_indices_in_memory = length(native), time_indexing = Clamp(), start_time = first(dates))
+ end
+ 
+@@ -59,18 +61,18 @@ struct GLORYSVolumeTarget{R, C, J, H, M}
+ end
+ 
+ function GLORYSVolumeTarget(net_inflow, child, parent_η, relaxation_time, tendency)
+-    arch   = Oceananigans.Architectures.architecture(child.grid)
++    arch   = architecture(child.grid)
+     grid   = on_architecture(CPU(), child.grid)
+     Nx, Ny = size(grid)[1:2]
+     bottom = Array(interior(bottom_height_field(child.grid)))[:, :, 1]
+     area   = [bottom[i, j] < 0 ? Azᶜᶜᶜ(i, j, 1, grid) : 0.0 for i in 1:Nx, j in 1:Ny]
+-    A      = sum(area)
++    A      = all_reduce(+, sum(area), arch)
+ 
+     ηᵖ = Field{Center, Center, Nothing}(child.grid)
+     times = collect(Float64, parent_η.times)
+     means = map(times) do t
+         sample_parent!(ηᵖ, boundary_location(:η), parent_η, t)
+-        sum(Array(interior(ηᵖ))[:, :, 1] .* area) / A
++        all_reduce(+, sum(Array(interior(ηᵖ))[:, :, 1] .* area), arch) / A
+     end
+ 
+     target = GLORYSVolumeTarget(net_inflow, on_architecture(arch, area), child.forcing.η.parameters,
+@@ -80,7 +82,8 @@ function GLORYSVolumeTarget(net_inflow, child, parent_η, relaxation_time, tende
+     return target
+ end
+ 
+-model_mean(target) = sum(view(interior(target.displacement), :, :, 1) .* target.cell_area) / target.area
++model_mean(target) = all_reduce(+, sum(view(interior(target.displacement), :, :, 1) .* target.cell_area),
++                                architecture(target.displacement)) / target.area
+ 
+ # Slopes at the daily means: the harmonic mean of the neighbouring secants, zero where they differ in sign
+ # (Fritsch & Butland 1984), so the cubic between two means never overshoots them
+@@ -108,7 +111,7 @@ end
+ function set_net_inflow!(sim, target)
+     η̄ᴳ, ∂tη̄ᴳ = glorys_mean(target, time(sim))
+     η̄₀, η̄ᴳ₀  = target.initial_means[]
+-    F = sum(view(interior(target.freshwater), :, :, 1) .* target.cell_area)
++    F = all_reduce(+, sum(view(interior(target.freshwater), :, :, 1) .* target.cell_area), architecture(target.displacement))
+     A = target.area
+     target.net_inflow[] = A * ∂tη̄ᴳ * target.tendency - F + A * ((η̄ᴳ - η̄ᴳ₀) - (model_mean(target) - η̄₀)) / target.relaxation_time
+     return nothing
+-- 
+2.43.0
+
