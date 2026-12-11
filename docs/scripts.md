@@ -18,9 +18,9 @@ anywhere with bash after `ocean_setup`.
 | `env/ocean_setup.sh` | Loads modules, sets the Julia depot and MPI for this machine; exports `OCEAN_HPC_ROOT` | any (source it) | `source env/ocean_setup.sh` (or the `ocean_setup` alias) |
 | `tools/check_env.sh` | Checks the environment and a project folder, and says what looks wrong | any | `bash $OCEAN_HPC_ROOT/tools/check_env.sh` |
 
-`env/ocean_setup.sh` picks one of `env/drac.sh` (Alliance) or `env/fluidsgpu.sh` (pelee/rondeau);
-both take Julia from `env/julia.sh` (our own install of the Manifest's version, else the machine's
-module). These three are not run or sourced directly. [env/README.md](../env/README.md) lists the variables
+`env/ocean_setup.sh` picks one of `env/drac.sh` (Alliance), `env/fluidsgpu.sh` (pelee/rondeau) or
+`env/polaris.sh` (Polaris, [polaris.md](polaris.md)); all take Julia from `env/julia.sh` (our own install of the Manifest's version, else the machine's
+module). These are not run or sourced directly. [env/README.md](../env/README.md) lists the variables
 they export.
 
 ## Setting up a machine (once)

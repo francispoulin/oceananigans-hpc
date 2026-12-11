@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run a Julia script in the background on a machine WITHOUT Slurm (pelee, rondeau): picks free
+# Run a Julia script in the background on a machine WITHOUT Slurm (pelee, rondeau; also Polaris
+# inside an interactive PBS job, on that one node): picks free
 # GPUs, survives logout, and writes a log, like sbatch does on the Alliance. After ocean_setup,
 # from your project folder:
 #
@@ -92,6 +93,11 @@ if [[ "$ngpu" -gt 0 ]]; then
                 done
             exit 1
         fi
+        # Polaris: in reverse order, as ALCF assigns them (set_affinity_gpu_polaris.sh): with
+        # --cpu-bind depth, rank 0's cores are next to GPU 3, rank 3's next to GPU 0.
+        if [[ "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then
+            rev=(); for ((i = ${#free[@]} - 1; i >= 0; i--)); do rev+=("${free[i]}"); done; free=("${rev[@]}")
+        fi
         gpus="$(IFS=,; echo "${free[*]:0:$ngpu}")"
     fi
     export CUDA_VISIBLE_DEVICES="$gpus"
@@ -102,14 +108,24 @@ fi
 
 # ---- command ----
 jl=("${prefix[@]}" julia --project="$project" "$script" "$@")
+# mpiexec options and the variable holding a rank's node-local rank differ between MPI families:
+# Open MPI (pelee, rondeau), and Cray's mpiexec (PALS) on Polaris, in an interactive job on one
+# node: 8 cores per rank, as ALCF recommends for 4 ranks per node.
+if [[ "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then
+    launch=(mpiexec -n "$ngpu" --ppn "$ngpu" --depth 8 --cpu-bind depth); local_rank=PMI_LOCAL_RANK
+else
+    launch=(mpiexec -n "$ngpu" --bind-to none); local_rank=OMPI_COMM_WORLD_LOCAL_RANK
+fi
 if [[ "$ngpu" -gt 1 && $all_visible -eq 1 ]]; then
     # Every rank sees all chosen GPUs (CUDA_VISIBLE_DEVICES=$gpus); the program picks one per rank.
-    cmd=(mpiexec -n "$ngpu" --bind-to none "${jl[@]}")
+    cmd=("${launch[@]}" "${jl[@]}")
 elif [[ "$ngpu" -gt 1 ]]; then
-    # One GPU per rank, chosen from the list by Open MPI's node-local rank.
+    # One GPU per rank, chosen from the list by the MPI's node-local rank.
     export RUN_LOCAL_GPUS="$gpus"
-    percpu='export CUDA_VISIBLE_DEVICES=$(cut -d, -f$((OMPI_COMM_WORLD_LOCAL_RANK + 1)) <<<"$RUN_LOCAL_GPUS"); exec "$@"'
-    cmd=(mpiexec -n "$ngpu" --bind-to none bash -c "$percpu" _ "${jl[@]}")
+    percpu='export CUDA_VISIBLE_DEVICES=$(cut -d, -f$((${'"$local_rank"'} + 1)) <<<"$RUN_LOCAL_GPUS"); exec "$@"'
+    cmd=("${launch[@]}" bash -c "$percpu" _ "${jl[@]}")
+elif [[ "$ngpu" -eq 1 && "${OCEAN_MPI_FAMILY:-openmpi}" == mpich ]]; then
+    cmd=("${launch[@]}" "${jl[@]}")       # Cray MPICH: MPI may not start without Cray's mpiexec
 else
     cmd=("${jl[@]}")
 fi

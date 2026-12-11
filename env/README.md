@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `drac.sh` | Alliance clusters: Nibi, Fir, Rorqual, Trillium (GPU) | Slurm |
 | `fluidsgpu.sh` | pelee, rondeau (Waterloo fluids group servers; shared drive) | none |
+| `polaris.sh` | Polaris (ALCF, Argonne; Cray MPICH) | PBS |
 
 `fluidsgpu.sh` is specific to our group's servers, which not everyone can use. It is kept here as
 a worked example for any machine without Slurm and with locally built modules.
@@ -18,8 +19,10 @@ Scripts in `setup/`, `jobs/` and `tools/` rely only on these, so a new machine n
 | --- | --- |
 | `OCEAN_HPC_ROOT` | root of this repository (its old name `OCEANANIGANS_DRAC_ROOT` was removed in v0.4.0) |
 | `OCEAN_MACHINE` | short machine name, for messages and logs |
-| `OCEAN_MPI_ROOT` | installation prefix of the system OpenMPI (contains `lib/libmpi.so`) |
-| `OPAL_PREFIX` | set to `$OCEAN_MPI_ROOT` (see `src/drac_mpi.jl`) |
+| `OCEAN_MPI_FAMILY` | `openmpi` (Alliance, pelee/rondeau) or `mpich` (Cray MPICH, Polaris): decides how `setup/setup.sh` and `configure_mpi.sh` set up MPI, and how `tools/run_local.sh` launches ranks |
+| `OCEAN_MPI_ROOT` | installation prefix of the system MPI (contains `lib/libmpi.so`) |
+| `OCEAN_MPI_PRELOADS` | Cray MPICH only: libraries MPI.jl loads by full path before libmpi (the CUDA runtime, then `libmpi_gtl_cuda.so`) |
+| `OPAL_PREFIX` | OpenMPI only: set to `$OCEAN_MPI_ROOT` (see `src/drac_mpi.jl`); unset on Polaris |
 | `OCEAN_DEPOT` | the Julia depot (packages and compiled code) |
 | `JULIA_DEPOT_PATH` | `$OCEAN_DEPOT:`, set after loading modules: the trailing empty entry adds the depots bundled with Julia (its precompiled standard libraries), not `~/.julia`; in Trillium jobs a writable copy of the compiled files comes first |
 | `JULIA_NUM_THREADS` | default 1 |

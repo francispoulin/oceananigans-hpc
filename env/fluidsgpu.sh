@@ -47,6 +47,7 @@ fi
 # ----------------------------------------------------------------------------------------
 
 export OCEAN_MACHINE="$(hostname -s)"
+export OCEAN_MPI_FAMILY="openmpi"      # env/README.md
 
 # The system OpenMPI prefix. Derived from mpiexec on PATH, so it works whether or not the
 # module sets a variable for it.

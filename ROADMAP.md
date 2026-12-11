@@ -198,6 +198,15 @@ Tools:
       NCCL on 16, weak 16 and 64 and NCCL on 32 done)
 - [ ] Update to the Discussion posts (the 8 × 8 weak-scaling result is worth one: 98% on 8 nodes)
 
+## Polaris (ALCF)
+
+- [x] `env/polaris.sh` and Cray MPICH (`OCEAN_MPI_FAMILY=mpich`; v1.7.0, Dec 10): `use_system_binary(vendor="cray")`,
+      the CUDA runtime and `libmpi_gtl_cuda` preloaded by full path; platform tests on 1 and 4 GPUs; MPI_Alltoall on GPU
+      buffers 70–74 GB/s per GPU (pelee: ~78), so GPU-to-GPU copies work
+- [ ] Several nodes (Slingshot): `run_local.sh` runs on one node; a PBS submit script that spreads ranks over nodes
+- [ ] PBS batch job scripts (`jobs/` is Slurm only); for now, runs are interactive (`qsub -I`)
+- [ ] The `Julia` allocation (1,000 node-hours) ends on 2027-01-10
+
 ## Later
 
 - [ ] pelee/rondeau: MPI moves GPU buffers at half NCCL's speed within the node (1024³ transposes 71 vs

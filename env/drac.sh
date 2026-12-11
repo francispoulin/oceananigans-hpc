@@ -22,6 +22,7 @@ module load cuda/12.6
 # setup/install_julia.sh and put on PATH by env/julia.sh (below), the same binary as on pelee/rondeau.
 
 export OCEAN_MACHINE="${CC_CLUSTER:-alliance}"
+export OCEAN_MPI_FAMILY="openmpi"      # env/README.md
 
 # Trillium (SciNet): $HOME and $PROJECT are read-only on compute nodes, so jobs must write (and
 # be submitted from) $SCRATCH. Scripts that write from jobs put their logs and results under

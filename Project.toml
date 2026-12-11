@@ -1,4 +1,4 @@
-version = "1.6.0"
+version = "1.7.0"
 
 [deps]
 Breeze = "660aa2fb-d4c8-4359-a52c-9c057bc511da"
