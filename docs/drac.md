@@ -434,6 +434,12 @@ Reduce `DT` at higher resolution to stay stable (we used 60, 30, 15 and 7.5 s fo
      
 ## 10. Tested with
 
+**Version v1.7.0** (December 2026): a new machine, Polaris (ALCF, 4 × A100 per node), with Cray MPICH instead of
+OpenMPI ([polaris.md](polaris.md)); the packages are v1.6.0's. Each env file now says which MPI it uses
+(`OCEAN_MPI_FAMILY`, `openmpi` or `mpich`; [env/README.md](../env/README.md)), and `setup.sh`, `configure_mpi.sh` and
+`run_local.sh` follow it. Nothing changes on OpenMPI machines (rondeau retested). On Polaris, Julia's own MPICH is
+loaded next to Cray's by NetCDF/HDF5 but not used, and cannot be redirected: `single_mpi` accepts exactly that.
+
 **Version v1.6.0** (December 2026): Oceananigans 0.118.3 (from 0.117.2), and Breeze 0.15.3 and NumericalEarth 0.9.4
 (with ClimaSeaIce 0.7.4) in the main environment, loaded by the `load` test. 0.118.0–0.118.2 were skipped: with
 `SplitExplicitFreeSurface` and a Bounded wall, runs split across GPUs leaked transport through the wall
@@ -462,7 +468,8 @@ versions, are in [results/tests/](../results/tests/).
 | --- | --- | --- | --- | --- | --- | --- |
 | Trillium | 2026-11-30 | e6c49f1 | 0.118.3 | 21 passed (v1.6.0) | H100 80GB | 1.13.2, our install |
 | pelee | 2026-11-30 | e6c49f1 | 0.118.3 | 11 passed, 1 GPU only (the others busy; Trillium covers 4) | A100 40GB | 1.13.2, our install |
-| rondeau | 2026-11-06 | c73673b | 0.116.1 | 21 passed, 1 and 2 GPUs (3 GPUs now; new driver 610.57.04; v1.2.1's `LD_LIBRARY_PATH` set by hand) | A100 40GB | 1.13.2, our install |
+| Polaris | 2026-12-10 | a67f1fb | 0.118.3 | 11 passed, 1 GPU (v1.7.0); at 440e12b 19 of 21 on 1 and 4 GPUs, the 2 being `single_mpi` before it accepted Julia's unused MPICH | A100 40GB | 1.13.2, our install |
+| rondeau | 2026-12-10 | a67f1fb | 0.118.3 | 11 passed, 1 GPU (v1.7.0: OpenMPI side unchanged) | A100 40GB | 1.13.2, our install |
 | Nibi | 2026-10-28 | 1027177 | 0.113.5 | 21 passed (v1.0.0) | H100 80GB | 1.10.10, our install |
 | Fir | 2026-10-27 | 3d16f3e | 0.113.5 | 21 passed (v1.0.0) | H100 80GB | 1.10.10, our install |
 | Rorqual | 2026-10-21 | 7b1915f | 0.113.5 | 21 passed (v0.4.0) | H100 80GB | 1.10.10, our install |
