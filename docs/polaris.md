@@ -2,7 +2,9 @@
 
 Polaris has 560 nodes, each with 4 × A100-SXM4-40GB GPUs and one AMD EPYC Milan CPU (32 cores).
 It uses **PBS Pro** (`qsub`, `qstat`), Cray's `mpiexec` (PALS) and **Cray MPICH**, not OpenMPI.
-Status: first setup (Dec 2026), not yet tested.
+Status: platform tests passed on 1 and 4 GPUs (Dec 10, 2026; Oceananigans 0.118.3, Julia 1.13.2):
+4 GPUs match 1 GPU (`hydro_box` 7.4e-13 as on Trillium, the others bitwise or ~1e-14), and GPU
+arrays go through Cray MPICH.
 
 ## What is different from the other machines
 
@@ -55,9 +57,13 @@ The debug queue allows one queued job per user; `qstat -f <job> | grep comment` 
 
 ## Known open points
 
-- `single_mpi` (in `tests/platform.jl`): with Cray MPICH, NetCDF and HDF5 may load Julia's own MPICH
-  (`MPICH_jll`) next to Cray's. The test reports it. Whether that matters (it did for OpenMPI) is
-  what the first test run shows.
+- **Julia's MPICH is loaded but not used.** NetCDF and HDF5 load their MPICH build, which brings
+  Julia's own `MPICH_jll` (`libmpi.so.12`) next to Cray's library. It cannot be redirected as
+  `OpenMPI_jll` is on the other machines: Cray's library is named `libmpi_nvidia.so.12`, so NetCDF
+  would no longer find a `libmpi.so.12`. It does no harm: MPI starts with Cray's library, and the
+  4-GPU tests pass, NetCDF output included (one file per rank, no MPI through HDF5). `single_mpi`
+  accepts exactly this case and fails on anything else. It *would* matter for parallel HDF5/NetCDF
+  I/O (one file written by all ranks), which Oceananigans does not use.
 - XALT (ALCF's usage tracker) is preloaded into every program (`LD_PRELOAD`). It is left alone unless
   it causes trouble.
 - PBS batch job scripts (`jobs/` are Slurm only) are not written yet: runs are interactive for now.

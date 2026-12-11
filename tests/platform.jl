@@ -118,9 +118,22 @@ end
 run_test("single_mpi") do
     libs = filter(l -> occursin(r"libmpi\.so|libopen-pal|libopen-rte|/mca_", l), Libdl.dllist())
     foreign = filter(l -> occursin("/artifacts/", l), libs)
-    system = get(ENV, "OCEAN_MPI_FAMILY", "openmpi") == "mpich" ? "Cray MPICH ($(MPI.API.libmpi))" :
-                                                                  "OpenMPI ($(get(ENV, "OPAL_PREFIX", "?")))"
-    detail = isempty(foreign) ? "system $system only" :
+    if get(ENV, "OCEAN_MPI_FAMILY", "openmpi") == "mpich"
+        # Cray MPICH (Polaris): NetCDF/HDF5 load their MPICH build, which loads Julia's MPICH_jll next
+        # to Cray's library. It can't be redirected as OpenMPI_jll is: Cray's library is named
+        # libmpi_nvidia.so.12, not libmpi.so.12 (docs/polaris.md). Accepted when MPI.jl uses Cray's
+        # library and every extra MPI library is MPICH_jll's (unused: output is one file per rank).
+        cray = startswith(MPI.API.libmpi, get(ENV, "OCEAN_MPI_ROOT", "/nonexistent"))
+        jll  = get(Base.loaded_modules, Base.PkgId(Base.UUID("7cb0a576-ebde-5e09-9194-50597f1243b4"), "MPICH_jll"), nothing)
+        jdir = jll !== nothing && isdefined(jll, :artifact_dir) ? jll.artifact_dir : nothing
+        only_jll = jdir !== nothing && all(l -> startswith(l, jdir), foreign)
+        detail = !cray ? "MPI.jl does not use Cray MPICH: $(MPI.API.libmpi)" :
+                 isempty(foreign) ? "system Cray MPICH only ($(MPI.API.libmpi))" :
+                 only_jll ? "Cray MPICH in use; MPICH_jll also loaded by NetCDF/HDF5, unused (docs/polaris.md)" :
+                            "Julia's own MPI loaded: $(first(filter(l -> jdir === nothing || !startswith(l, jdir), foreign)))"
+        return pf(cray && (isempty(foreign) || only_jll)), detail
+    end
+    detail = isempty(foreign) ? "system OpenMPI only ($(get(ENV, "OPAL_PREFIX", "?")))" :
                                 "Julia's own MPI loaded: $(first(foreign))"
     return pf(isempty(foreign)), detail
 end

@@ -30,7 +30,7 @@ script, what it is for and how to run it: [docs/scripts.md](docs/scripts.md) (or
 | Rorqual (Alliance) | 4 × H100 | Slurm | `env/drac.sh` | [docs/drac.md](docs/drac.md) | Oct 2026, all passed |
 | Trillium GPU (Alliance, SciNet) | 4 × H100 | Slurm, 1 GPU or whole nodes | `env/drac.sh` | [docs/drac.md](docs/drac.md), section 11 | Oct 2026, all passed |
 | pelee, rondeau (Waterloo fluids group) | 4 × A100 | none (`tools/run_local.sh`) | `env/fluidsgpu.sh` | [docs/fluidsgpu.md](docs/fluidsgpu.md) | rondeau Oct 2026, all passed (pelee: same setup, shared drive) |
-| Polaris (ALCF, Argonne) | 4 × A100 | PBS (interactive job + `tools/run_local.sh`) | `env/polaris.sh` | [docs/polaris.md](docs/polaris.md) | not yet tested |
+| Polaris (ALCF, Argonne) | 4 × A100 | PBS (interactive job + `tools/run_local.sh`) | `env/polaris.sh` | [docs/polaris.md](docs/polaris.md) | Dec 2026, 1 and 4 GPUs passed (`single_mpi`: see the guide) |
 
 The same command, `source env/ocean_setup.sh`, sets up every machine: it detects which one it is
 on. Test summaries, with the package versions tested, are in [results/tests/](results/tests/).
