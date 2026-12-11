@@ -1,0 +1,51 @@
+From 2775dde3a192ed842e49e407503e562089b3cf7c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:09:18 -0500
+Subject: [PATCH] Distributed ConformalConicGrid test: import with_halo, halo
+ of 4 in z for the immersed grid
+
+---
+ test/distributed/conformal_conic.jl   | 6 +++---
+ test/setup/distributed_tests_utils.jl | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/test/distributed/conformal_conic.jl b/test/distributed/conformal_conic.jl
+index a99c602..6edf814 100644
+--- a/test/distributed/conformal_conic.jl
++++ b/test/distributed/conformal_conic.jl
+@@ -23,7 +23,7 @@ conformal_conic_grid_script = """
+ 
+     include($(repr(distributed_tests_utils)))
+ 
+-    using Oceananigans.Grids: Closed, Connected, TwoSided, halo_size, topology
++    using Oceananigans.Grids: Closed, Connected, TwoSided, halo_size, topology, with_halo
+ 
+     kwargs = $conformal_conic_kwargs
+     global_grid = ConformalConicGrid(; kwargs...)
+@@ -54,8 +54,8 @@ conformal_conic_grid_script = """
+             @test local_metric ≈ global_metric
+         end
+ 
+-        wide_grid = with_halo((6, 6, 2), local_grid)
+-        @test halo_size(wide_grid) == (6, 6, 2)
++        wide_grid = with_halo((6, 6, 4), local_grid)
++        @test halo_size(wide_grid) == (6, 6, 4)
+         @test wide_grid.λᶜᶜᵃ[1-6:nx+6, 1-6:ny+6] ≈ global_grid.λᶜᶜᵃ[i₀-5:i₀+nx+6, j₀-5:j₀+ny+6]
+ 
+         reconstructed_grid = reconstruct_global_grid(local_grid)
+diff --git a/test/setup/distributed_tests_utils.jl b/test/setup/distributed_tests_utils.jl
+index 5407516..a774f21 100644
+--- a/test/setup/distributed_tests_utils.jl
++++ b/test/setup/distributed_tests_utils.jl
+@@ -110,7 +110,7 @@ function run_distributed_simulation(grid)
+ end
+ 
+ const conformal_conic_kwargs = (size = (24, 20, 2), center = (-100, 45), spacing = 1e5,
+-                                standard_parallels = (30, 60), z = (-1000, 0), halo = (4, 4, 2))
++                                standard_parallels = (30, 60), z = (-1000, 0), halo = (4, 4, 4))
+ 
+ # A conformal conic grid with a seamount and a gaussian sea surface height next to it
+ function run_conformal_conic_simulation(underlying_grid)
+-- 
+2.43.0
+
