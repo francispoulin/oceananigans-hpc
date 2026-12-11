@@ -1,0 +1,37 @@
+From e482883f71cf85362002e94332365bc28caf5422 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 16:15:06 -0500
+Subject: [PATCH] Rank logging: every rank builds every message (a message can
+ hold a reduction over all ranks); only rank 0 prints information
+
+---
+ ranks.jl | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/ranks.jl b/ranks.jl
+index e083df5..0e8afb4 100644
+--- a/ranks.jl
++++ b/ranks.jl
+@@ -11,10 +11,16 @@ struct RankLogger{L} <: AbstractLogger
+     rank   :: Int
+ end
+ 
+-Logging.min_enabled_level(l::RankLogger) = l.rank == 0 ? Logging.min_enabled_level(l.logger) : Logging.Warn
++# Every rank still builds every message: a message can hold a reduction over the whole grid (e.g. maximum(abs, u) in
++# the progress callbacks), which all ranks must enter together. Only the printing is left to rank 0.
++Logging.min_enabled_level(l::RankLogger) = Logging.min_enabled_level(l.logger)
+ Logging.shouldlog(l::RankLogger, args...) = Logging.shouldlog(l.logger, args...)
+ Logging.catch_exceptions(l::RankLogger) = Logging.catch_exceptions(l.logger)
+-Logging.handle_message(l::RankLogger, level, message, args...; kwargs...) =
+-    Logging.handle_message(l.logger, level, level >= Logging.Warn ? "[rank $(l.rank)] $message" : message, args...; kwargs...)
++
++function Logging.handle_message(l::RankLogger, level, message, args...; kwargs...)
++    level < Logging.Warn && l.rank != 0 && return nothing
++    message = level >= Logging.Warn ? "[rank $(l.rank)] $message" : message
++    return Logging.handle_message(l.logger, level, message, args...; kwargs...)
++end
+ 
+ launched_ranks > 1 && global_logger(RankLogger(global_logger(), launched_rank))
+-- 
+2.43.0
+
