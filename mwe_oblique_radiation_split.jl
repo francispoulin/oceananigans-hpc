@@ -11,6 +11,7 @@ using MPI
 MPI.Init()
 
 using Oceananigans
+using Oceananigans.BoundaryConditions: ObliqueRadiation
 using Oceananigans.DistributedComputations: Distributed, Partition
 using Oceananigans.Units
 using Printf
