@@ -2,7 +2,8 @@
 # An eddy sits on the south open side, centred on the seam between the two ranks; it starts out of balance, so it also
 # sends gravity waves through the open sides.
 #
-#     mpiexec -n 2 julia --project=. mwe_oblique_radiation_split.jl [case ...]
+#     mpiexec -n 2 julia --project=. mwe_oblique_radiation_split.jl [fix] [case ...]
+#     mpiexec -n 2 julia --project=. mwe_oblique_radiation_split.jl [fix] halos [case]
 #
 # Cases (default: split and the four that each change one thing from it):
 #   explicit         oblique radiation on u and v, explicit free surface, halo 4, static z (agrees to round-off)
@@ -14,7 +15,7 @@
 #   split_noextend   extend_halos = false: halos exchanged between the ranks at every substep, none filled locally
 #   split_normal     NormalRadiation on v and nothing on u, instead of oblique radiation on both (as Oceananigans' own
 #                    test of open sides on split grids, test/mpi/split_explicit_boundaries.jl)
-#   split_noflather  no Flather on V (and so no Chapman on η)
+#   split_noflather  no Flather on V (and so no Chapman on η); crashes, not in the default set
 #
 # `halos [case]` (default case split_qab2, whose first step agrees exactly): after steps 1 and 2, every value each rank
 # stores near the seam (global columns 13 to 20), halos included, in u, v, η, U, V and the filtered η̅, U̅, V̅, Ũ, Ṽ, is
@@ -35,6 +36,24 @@ using Oceananigans.Grids: Open, TwoSided
 using Oceananigans.Units
 using Printf
 
+using Oceananigans.Models.HydrostaticFreeSurfaceModels: HydrostaticFreeSurfaceModels, radiating_boundary_split_explicit_corrector!
+using Oceananigans.BoundaryConditions: fill_halo_regions!
+
+# `fix` (with any other arguments): the candidate fix. After a step the radiation schemes step the boundary-normal
+# velocity on the open sides over the connected halo too, but the barotropic correction of those boundary columns
+# (radiating_boundary_split_explicit_corrector!) covers the rank's own columns only. The halo copies of the boundary
+# columns are left stepped but uncorrected, and the next step reads them at the seam. Here the halos of u and v are
+# exchanged after the correction, so they hold the owners' corrected columns.
+fix = "fix" ∈ ARGS
+args = filter(!=("fix"), ARGS)
+
+fix && @eval function HydrostaticFreeSurfaceModels.correct_radiating_boundary_columns!(model, free_surface::SplitExplicitFreeSurface)
+    u, v, _ = model.velocities
+    radiating_boundary_split_explicit_corrector!(u, v, free_surface)
+    fill_halo_regions!((u, v), model.clock, fields(model))
+    return nothing
+end
+
 comm = MPI.COMM_WORLD
 rank = MPI.Comm_rank(comm)
 MPI.Comm_size(comm) == 2 || error("run with mpiexec -n 2")
@@ -52,9 +71,9 @@ const case_changes = Dict("explicit"        => (free_surface = :explicit, timest
                           "split_normal"    => (velocity_scheme = :normal,),
                           "split_noflather" => (flather = false,))
 
-default_cases = ("split", "split_qab2", "split_noextend", "split_normal", "split_noflather")
-halo_mode = !isempty(ARGS) && first(ARGS) == "halos"   # `halos [case]`: compare every stored value, halos included
-cases = halo_mode ? (length(ARGS) > 1 ? (ARGS[2],) : ("split_qab2",)) : isempty(ARGS) ? default_cases : Tuple(ARGS)
+default_cases = ("split", "split_qab2", "split_noextend", "split_normal")   # split_noflather crashes (no V condition on the open sides)
+halo_mode = !isempty(args) && first(args) == "halos"   # `halos [case]`: compare every stored value, halos included
+cases = halo_mode ? (length(args) > 1 ? (args[2],) : ("split_qab2",)) : isempty(args) ? default_cases : Tuple(args)
 all(∈(keys(case_changes)), cases) || error("cases: $(join(sort(collect(keys(case_changes))), ", "))")
 
 Nx, Ny, Nz = 32, 16, 4
@@ -192,7 +211,7 @@ if halo_mode
     serial_model = rank == 0 ? first(eddy_model(CPU(), case)) : nothing
     MPI.Barrier(comm)
     split_model, _ = eddy_model(Distributed(CPU(); partition = Partition(x = 2)), case)
-    rank == 0 && println("$case, halos")
+    rank == 0 && println("$case, halos" * (fix ? ", with the fix" : ""))
     for step in 1:2
         rank == 0 && time_step!(serial_model, 60)
         time_step!(split_model, 60)
@@ -215,8 +234,8 @@ for case in cases
     for (n, step) in enumerate(checkpoints)
         pieces = map(gather_x, split_snapshots[n])
         if rank == 0
-            n == 1 && @printf("%s: max |v| on the south row %.2e (the open side is active if this is not small)\n",
-                              case, maximum(abs, serial[n].v[:, 1, :]))
+            n == 1 && @printf("%s%s: max |v| on the south row %.2e (the open side is active if this is not small)\n",
+                              case, fix ? " (with the fix)" : "", maximum(abs, serial[n].v[:, 1, :]))
             println("  after step $step")
             foreach(name -> report(name, serial[n][name], pieces[name]), keys(serial[n]))
         end
