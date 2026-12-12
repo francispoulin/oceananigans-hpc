@@ -1,0 +1,54 @@
+From 81c9df29b1baa61f96cc1cc36a0bc79e1e74fde6 Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Sat, 12 Dec 2026 12:00:09 -0500
+Subject: [PATCH] Split grid: exchange the halos of the air-sea stress before
+ it is interpolated onto the seam faces (NumericalEarth)
+
+---
+ distributed_ocean_fluxes.jl | 21 +++++++++++++++++++++
+ panarctic.jl                |  1 +
+ 2 files changed, 22 insertions(+)
+ create mode 100644 distributed_ocean_fluxes.jl
+
+diff --git a/distributed_ocean_fluxes.jl b/distributed_ocean_fluxes.jl
+new file mode 100644
+index 0000000..fe2ac3a
+--- /dev/null
++++ b/distributed_ocean_fluxes.jl
+@@ -0,0 +1,21 @@
++# The ocean's surface momentum flux at the seams of a split grid, for NumericalEarth; included into NumericalEarth.Oceans
++# by panarctic.jl. To go to NumericalEarth.
++#
++# The atmosphere–ocean stress is computed at cell centres, over each rank's own cells, and interpolated onto the
++# velocity faces when the ocean's net fluxes are assembled. The face on a seam then reads the centre across it, in the
++# halo, which is never filled: after one time step the surface u at the seam differed by ~1e-3 m/s from one GPU. On one
++# GPU the faces at the domain's edges are walls, where the halo does not matter. Here the halos of the stress are
++# exchanged first.
++
++using Oceananigans.BoundaryConditions: fill_halo_regions!
++using Oceananigans.DistributedComputations: DistributedGrid
++
++function update_net_ocean_fluxes!(coupled_model, ocean_model, grid::DistributedGrid)
++    fluxes = atmos_ocean_flux(coupled_model)
++    for name in (:x_momentum, :y_momentum)
++        hasproperty(fluxes, name) || continue
++        τ = getproperty(fluxes, name)
++        τ isa Field && fill_halo_regions!(τ)
++    end
++    return invoke(update_net_ocean_fluxes!, Tuple{Any, Any, Any}, coupled_model, ocean_model, grid)
++end
+diff --git a/panarctic.jl b/panarctic.jl
+index 86a082d..30b0c9e 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -38,6 +38,7 @@ using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology
+ using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver
+ using ClimaSeaIce: ClimaSeaIce
+ Base.include(ClimaSeaIce.SeaIceDynamics, joinpath(@__DIR__, "distributed_sea_ice_substeps.jl"))   # EVP on a split grid
++Base.include(NumericalEarth.Oceans, joinpath(@__DIR__, "distributed_ocean_fluxes.jl"))           # surface stress at the seams
+ using NumericalEarth.SeaIces: sea_ice_dynamics
+ using NumericalEarth.Radiations: SeaIceAlbedo, SurfaceRadiationProperties
+ using NumericalEarth.EarthSystemModels: reference_density, heat_capacity
+-- 
+2.43.0
+
