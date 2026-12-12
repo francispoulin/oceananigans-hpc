@@ -13,6 +13,7 @@ MPI.Init()
 using Oceananigans
 using Oceananigans.BoundaryConditions: ObliqueRadiation
 using Oceananigans.DistributedComputations: Distributed, Partition
+using Oceananigans.Grids: Open, TwoSided
 using Oceananigans.Units
 using Printf
 
@@ -27,7 +28,7 @@ radiation() = ObliqueRadiation(inflow_timescale = 1hour, outflow_timescale = 10d
 
 function eddy_run(arch; steps = 60)
     grid = RectilinearGrid(arch; size = (Nx, Ny, Nz), halo = (4, 4, 4), x = (0, Lx), y = (0, Ly), z = (-H, 0),
-                           topology = (Bounded, Bounded, Bounded))
+                           topology = (Bounded, TwoSided{Open, Open}, Bounded))   # open south and north sides, as NumericalEarth makes them
 
     boundary_conditions = (u = FieldBoundaryConditions(south = ValueBoundaryCondition(0.0; scheme = radiation()),
                                                        north = ValueBoundaryCondition(0.0; scheme = radiation())),
