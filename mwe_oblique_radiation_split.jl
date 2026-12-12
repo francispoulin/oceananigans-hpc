@@ -16,6 +16,11 @@
 #                    test of open sides on split grids, test/mpi/split_explicit_boundaries.jl)
 #   split_noflather  no Flather on V (and so no Chapman on η)
 #
+# `halos [case]` (default case split_qab2, whose first step agrees exactly): after steps 1 and 2, every value each rank
+# stores near the seam (global columns 13 to 20), halos included, in u, v, η, U, V and the filtered η̅, U̅, V̅, Ũ, Ṽ, is
+# compared with the run on one rank at the same global (i, j, k). Wrong halo values that the next step reads show here
+# before the interior differs.
+#
 # Rank 0 first runs each case alone (CPU()), then both ranks run it split (Partition(x = 2)); rank 0 gathers the split
 # fields and prints the largest differences after the first step and after the last: where they are, on the south and
 # north rows, near the seam and inside. On one rank and on two the results should agree to round-off.
@@ -48,7 +53,8 @@ const case_changes = Dict("explicit"        => (free_surface = :explicit, timest
                           "split_noflather" => (flather = false,))
 
 default_cases = ("split", "split_qab2", "split_noextend", "split_normal", "split_noflather")
-cases = isempty(ARGS) ? default_cases : Tuple(ARGS)
+halo_mode = !isempty(ARGS) && first(ARGS) == "halos"   # `halos [case]`: compare every stored value, halos included
+cases = halo_mode ? (length(ARGS) > 1 ? (ARGS[2],) : ("split_qab2",)) : isempty(ARGS) ? default_cases : Tuple(ARGS)
 all(∈(keys(case_changes)), cases) || error("cases: $(join(sort(collect(keys(case_changes))), ", "))")
 
 Nx, Ny, Nz = 32, 16, 4
@@ -81,7 +87,7 @@ function free_surface_setup(s, grid)
     return free_surface, (; V)
 end
 
-function eddy_run(arch, case)
+function eddy_model(arch, case)
     s = merge(split_settings, case_changes[case])
     z = s.mutable_z ? MutableVerticalDiscretization(range(-H, 0, length = Nz + 1)) : (-H, 0)
     grid = RectilinearGrid(arch; size = (Nx, Ny, Nz), halo = (s.halo, s.halo, s.halo), x = (0, Lx), y = (0, Ly), z,
@@ -100,7 +106,11 @@ function eddy_run(arch, case)
     uᵢ(x, y, z) = 2U * (y - y₀) / L * exp(-((x - x₀)^2 + (y - y₀)^2) / L^2)
     vᵢ(x, y, z) = -2U * (x - x₀) / L * exp(-((x - x₀)^2 + (y - y₀)^2) / L^2)
     set!(model, u = uᵢ, v = vᵢ)
+    return model, s
+end
 
+function eddy_run(arch, case)
+    model, s = eddy_model(arch, case)
     fields = (u = model.velocities.u, v = model.velocities.v, η = model.free_surface.displacement)
     s.free_surface == :split && (fields = merge(fields, (V = model.free_surface.barotropic_velocities.V,)))
 
@@ -134,6 +144,67 @@ function report(name, a, b)
     @printf("    %s: max |diff| %.2e of max |%s| %.2e at (i, j, k) = %s; south row %.2e, north row %.2e, near seam %.2e, inside %.2e\n",
             name, diff, name, maximum(abs, a), string(Tuple(where)), maximum(d[:, 1, :]), maximum(d[:, nj, :]),
             maximum(d[seam, :, :]), maximum(d[:, 3:nj-2, :]))
+end
+
+#####
+##### `halos` mode
+#####
+
+stored_fields(model) = merge((u = model.velocities.u, v = model.velocities.v, η = model.free_surface.displacement),
+                              model.free_surface.barotropic_velocities, model.free_surface.filtered_state)
+
+# Each field's whole array with its first indices (the halos differ between ranks: extended in x on two ranks)
+stored_arrays(model) = map(f -> (Array(parent(f.data)), first.(axes(f.data))), stored_fields(model))
+
+const columns = 13:20   # global columns near the seam (x faces 16/17), halos of either rank included
+
+function compare_stored(serial, received, step)
+    println("  after step $step: values differing from the run on one rank by more than 1e-12 of the field's maximum")
+    for name in keys(serial)
+        a, a₀ = serial[name]
+        scale = max(maximum(abs, a), eps())
+        found = Tuple{Float64, String}[]
+        for (r, ranked) in enumerate(received)
+            b, b₀ = ranked[name]
+            offset = 16 * (r - 1)   # global i = local i + offset
+            for I in CartesianIndices(b)
+                il, jl, kl = Tuple(I) .+ b₀ .- 1           # the rank's (i, j, k)
+                ig = il + offset
+                ig ∈ columns || continue
+                Ia = (ig, jl, kl) .- a₀ .+ 1
+                all(1 .≤ Ia .≤ size(a)) || continue
+                d = abs(b[I] - a[Ia...])
+                d > 1e-12 * scale || continue
+                interior = 1 ≤ il ≤ 16 + (r == 2 && name in (:u, :U, :U̅, :Ũ) ? 1 : 0) && 1 ≤ jl ≤ Ny
+                push!(found, (d, @sprintf("rank %d local (%d, %d, %d) = global (%d, %d, %d) %s: %.2e",
+                                          r - 1, il, jl, kl, ig, jl, kl, interior ? "interior" : "halo", d / scale)))
+            end
+        end
+        isempty(found) && (println("    $name: none"); continue)
+        sort!(found; by = first, rev = true)
+        println("    $name: $(length(found)) values; largest (relative):")
+        foreach(f -> println("      ", f[2]), found[1:min(8, end)])
+    end
+end
+
+if halo_mode
+    case = only(cases)
+    serial_model = rank == 0 ? first(eddy_model(CPU(), case)) : nothing
+    MPI.Barrier(comm)
+    split_model, _ = eddy_model(Distributed(CPU(); partition = Partition(x = 2)), case)
+    rank == 0 && println("$case, halos")
+    for step in 1:2
+        rank == 0 && time_step!(serial_model, 60)
+        time_step!(split_model, 60)
+        mine = stored_arrays(split_model)
+        if rank == 0
+            compare_stored(stored_arrays(serial_model), [mine, MPI.recv(comm; source = 1)], step)
+        else
+            MPI.send(mine, comm; dest = 0)
+        end
+        MPI.Barrier(comm)
+    end
+    exit()
 end
 
 for case in cases
