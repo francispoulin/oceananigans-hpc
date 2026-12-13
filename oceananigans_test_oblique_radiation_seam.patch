@@ -1,4 +1,4 @@
-From 856d89244329618c718b3178cd92671823cc1a7b Mon Sep 17 00:00:00 2001
+From a3383308adce1107ff0ae969dffdb4d1db6b4014 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 12 Dec 2026 21:16:18 -0500
 Subject: [PATCH] Test: distributed oblique radiation where a rank boundary
@@ -9,7 +9,7 @@ Subject: [PATCH] Test: distributed oblique radiation where a rank boundary
  1 file changed, 75 insertions(+), 1 deletion(-)
 
 diff --git a/test/mpi/split_explicit_boundaries.jl b/test/mpi/split_explicit_boundaries.jl
-index fad0c55..3149510 100644
+index fad0c55..892e4ec 100644
 --- a/test/mpi/split_explicit_boundaries.jl
 +++ b/test/mpi/split_explicit_boundaries.jl
 @@ -6,7 +6,7 @@ MPI.Initialized() || MPI.Init(threadlevel=:multiple)
@@ -75,7 +75,7 @@ index fad0c55..3149510 100644
 +
 +        grid = RectilinearGrid(arch, size=(40, 20, 2), x=(0, 1), y=(0, 1),
 +                               z=MutableVerticalDiscretization(range(-1, 0, length=3)),
-+                               halo=(4, 4, 3), topology=(Bounded, Open, Bounded))
++                               halo=(7, 7, 7), topology=(Bounded, Open, Bounded))
 +        global_grid = reconstruct_global_grid(grid)
 +
 +        mp = build_oblique_open(grid; timestepper)
