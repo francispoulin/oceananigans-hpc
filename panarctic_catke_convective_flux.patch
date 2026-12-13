@@ -1,0 +1,42 @@
+From 0c101201e8e3df4acabb96740a39a76381c4582e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 17:48:17 -0500
+Subject: [PATCH 2/2] =?UTF-8?q?Split=20grid:=20exchange=20CATKE's=20convec?=
+ =?UTF-8?q?tive=20flux=20J=E1=B5=87,=20J=CA=B3=20before=20the=20diffusivit?=
+ =?UTF-8?q?ies=20are=20computed=20in=20the=20halos=20(Oceananigans)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ distributed_catke_convective_flux.jl | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+ create mode 100644 distributed_catke_convective_flux.jl
+
+diff --git a/distributed_catke_convective_flux.jl b/distributed_catke_convective_flux.jl
+new file mode 100644
+index 0000000..e885d60
+--- /dev/null
++++ b/distributed_catke_convective_flux.jl
+@@ -0,0 +1,18 @@
++# CATKE on a split grid, for Oceananigans 0.118.3 (main the same, 2026-12-13); included into
++# Oceananigans.TurbulenceClosures.TKEBasedVerticalDiffusivities by panarctic.jl. To go to Oceananigans.
++#
++# The diffusivities κu, κc, κe are computed in the horizontal halos too (horizontally_extended_interior_kernel_parameters)
++# and then only filled locally, so that the halo values are the rank's own. There they read the time-averaged surface
++# buoyancy flux Jᵇ (and Jʳ) through the convective mixing length, but Jᵇ and Jʳ are updated over the interior only
++# (step_closure_prognostics!, :xy) and their halos are never exchanged: they stay at zero. On the first u face east of
++# a seam, the viscosity ℑx(κu) then reads a halo κu computed without convection, so where the surface cools (Jᵇ > 0)
++# the surface u there differs from one GPU from the first time step on. Here Jᵇ and Jʳ are exchanged before the
++# diffusivities are computed. As 0.118.3's compute_closure_fields!, with that exchange added.
++
++function TurbulenceClosures.compute_closure_fields!(closure_fields, closure::FlavorOfCATKE, model; parameters = :xyz)
++    fill_halo_regions!((closure_fields.Jᵇ, closure_fields.Jʳ))
++    launch!(model.architecture, model.grid, parameters,
++            compute_CATKE_closure_fields!,
++            closure_fields, model.grid, closure, model.velocities, buoyancy_tracers(model), buoyancy_force(model))
++    return nothing
++end
+-- 
+2.43.0
+
