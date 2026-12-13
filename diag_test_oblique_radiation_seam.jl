@@ -9,7 +9,7 @@ using MPI
 MPI.Init()
 
 using Oceananigans
-using Oceananigans.Architectures: cpu_architecture
+using Oceananigans.Architectures: cpu_architecture, on_architecture
 using Oceananigans.BoundaryConditions: ObliqueRadiation, GravityWaveRadiationBoundaryCondition
 using Oceananigans.DistributedComputations: partition, reconstruct_global_grid
 using Printf
