@@ -19,7 +19,7 @@ rank = MPI.Comm_rank(comm)
 
 # As in the testset; each case changes one setting
 const test_settings = (partition = Partition(4), timestepper = :SplitRungeKutta3, halo = (4, 4, 3), Nz = 2,
-                       substeps = 10, extend_halos = true, steps = 10)
+                       substeps = 10, extend_halos = true, steps = 10, mutable_z = true, advection = WENO())
 
 const cases = (("as the test, SRK3",                         (;)),
                ("as the test, QAB2",                         (timestepper = :QuasiAdamsBashforth2,)),
@@ -28,7 +28,16 @@ const cases = (("as the test, SRK3",                         (;)),
                ("extend_halos = false",                      (extend_halos = false,)),
                ("halo 7",                                    (halo = (7, 7, 7),)),
                ("Nz = 4",                                    (Nz = 4,)),
-               ("Partition(2, 2)",                           (partition = Partition(2, 2),)))
+               ("Partition(2, 2)",                           (partition = Partition(2, 2),)),
+               ("halo 7, QAB2",                              (halo = (7, 7, 7), timestepper = :QuasiAdamsBashforth2)),
+               ("halo 7, Partition(2, 2)",                   (halo = (7, 7, 7), partition = Partition(2, 2))),
+               ("halo 7, Partition(2, 2), QAB2",             (halo = (7, 7, 7), partition = Partition(2, 2), timestepper = :QuasiAdamsBashforth2)),
+               ("static z",                                  (mutable_z = false,)),
+               ("no momentum advection",                     (advection = nothing,)),
+               ("halo 5",                                    (halo = (5, 5, 3),)))
+
+# `mpiexec ... diag_test_oblique_radiation_seam.jl "halo 7"`: only the cases whose name contains the argument
+selected = isempty(ARGS) ? cases : filter(c -> occursin(first(ARGS), first(c)), cases)
 
 function build(grid, s)
     radiation() = ObliqueRadiation(inflow_timescale = 1.0, outflow_timescale = 100.0)
@@ -40,10 +49,11 @@ function build(grid, s)
                                     south = GravityWaveRadiationBoundaryCondition((0.0, 0.0)),
                                     north = GravityWaveRadiationBoundaryCondition((0.0, 0.0)))
     free_surface = SplitExplicitFreeSurface(grid; substeps = s.substeps, extend_halos = s.extend_halos)
-    model = HydrostaticFreeSurfaceModel(grid; free_surface, timestepper = s.timestepper,
-                                        vertical_coordinate = ZStarCoordinate(), coriolis = FPlane(f = 10),
+    vertical = s.mutable_z ? (; vertical_coordinate = ZStarCoordinate()) : (;)
+    model = HydrostaticFreeSurfaceModel(grid; free_surface, timestepper = s.timestepper, vertical...,
+                                        coriolis = FPlane(f = 10),
                                         boundary_conditions = (u = u_bcs, v = v_bcs, V = V_bcs),
-                                        momentum_advection = WENO(), buoyancy = nothing, tracers = ())
+                                        momentum_advection = s.advection, buoyancy = nothing, tracers = ())
     ψ(x, y) = 0.01 * exp(-((x - 0.5)^2 + (y - 0.15)^2) / 0.01)
     set!(model, u = (x, y, z) ->  2 * (y - 0.15) / 0.01 * ψ(x, y),
                 v = (x, y, z) -> -2 * (x - 0.5)  / 0.01 * ψ(x, y))
@@ -53,12 +63,12 @@ function build(grid, s)
     return model
 end
 
-for (name, changes) in cases
+for (name, changes) in selected
     s = merge(test_settings, changes)
     arch = Distributed(CPU(); synchronized_communication = false, partition = s.partition)
     cpu_arch = cpu_architecture(arch)
     grid = RectilinearGrid(arch, size = (40, 20, s.Nz), x = (0, 1), y = (0, 1),
-                           z = MutableVerticalDiscretization(range(-1, 0, length = s.Nz + 1)),
+                           z = s.mutable_z ? MutableVerticalDiscretization(range(-1, 0, length = s.Nz + 1)) : (-1, 0),
                            halo = s.halo, topology = (Bounded, Open, Bounded))
     mp = build(grid, s)
     ms = build(reconstruct_global_grid(grid), s)
