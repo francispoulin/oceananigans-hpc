@@ -1,6 +1,6 @@
-From fa94554fddce7946c46be091012125f4d18279bb Mon Sep 17 00:00:00 2001
+From 7d7cd8ae588f066e28d0e5862aefce10d2b3dc66 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sun, 13 Dec 2026 17:48:17 -0500
+Date: Sun, 13 Dec 2026 18:43:06 -0500
 Subject: [PATCH 1/2] =?UTF-8?q?[test]=20halo=5Fsteps:=20also=20save=20the?=
  =?UTF-8?q?=20ocean=20closure=20fields=20(CATKE=20=CE=BA,=20J=E1=B5=87,=20?=
  =?UTF-8?q?J=CA=B3)?=
@@ -10,8 +10,7 @@ Content-Transfer-Encoding: 8bit
 
 ---
  halos_test.jl | 1 +
- panarctic.jl  | 3 +++
- 2 files changed, 4 insertions(+)
+ 1 file changed, 1 insertion(+)
 
 diff --git a/halos_test.jl b/halos_test.jl
 index 0b3f59d..5e36583 100644
@@ -25,20 +24,6 @@ index 0b3f59d..5e36583 100644
      ice = sea_ice.model
      collect_fields!(out, "ice", merge(ice.velocities, (; h = ice.ice_thickness, ℵ = ice.ice_concentration)), 1)
      collect_fields!(out, "ice.dynamics", ice.dynamics, 3)   # auxiliaries (stresses) and external stresses
-diff --git a/panarctic.jl b/panarctic.jl
-index 7401510..1ac2402 100644
---- a/panarctic.jl
-+++ b/panarctic.jl
-@@ -85,6 +85,9 @@ else
-     nemo_tke_closure(nemo_parameters; κᵉᵛᵈ = nemo_convective_diffusivity, Cᵉᵇ = nemo_surface_tke)
- end
- closure_name == "CATKE" && @info "Vertical mixing: CATKE"
-+# CATKE's convective flux Jᵇ in the halos of a split grid (also used on one GPU, so both read the same halos)
-+closure_name == "CATKE" && Base.include(Oceananigans.TurbulenceClosures.TKEBasedVerticalDiffusivities,
-+                                        joinpath(@__DIR__, "distributed_catke_convective_flux.jl"))
- 
- Δt = config["time"]["dt_minutes"] * minutes
- time_discretization = AdaptiveVerticallyImplicitDiscretization(cfl=0.5)
 -- 
 2.43.0
 
