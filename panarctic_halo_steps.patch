@@ -1,0 +1,178 @@
+From 2ea607a170bb5b0d3123de3d52c920edd5c65224 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 13:22:22 -0500
+Subject: [PATCH] [test] halo_steps: save every coupled field with halos for N
+ steps; analysis/compare_halos.jl compares them near the seams
+
+---
+ analysis/compare_halos.jl | 68 ++++++++++++++++++++++++++++++++++++++
+ halos_test.jl             | 69 +++++++++++++++++++++++++++++++++++++++
+ panarctic.jl              |  3 ++
+ 3 files changed, 140 insertions(+)
+ create mode 100644 analysis/compare_halos.jl
+ create mode 100644 halos_test.jl
+
+diff --git a/analysis/compare_halos.jl b/analysis/compare_halos.jl
+new file mode 100644
+index 0000000..307a301
+--- /dev/null
++++ b/analysis/compare_halos.jl
+@@ -0,0 +1,68 @@
++# Every stored field near the seams, halos included, on several GPUs against one GPU (from [test] halo_steps):
++#
++#     julia --project=. analysis/compare_halos.jl output/<1-GPU run> output/<split run> [step ...]
++#
++# For each field, the values each rank stores within `width` columns of a seam (its halo included) are compared with
++# the 1-GPU run at the same global (i, j, k). Fields are listed by their largest relative difference; for each, the
++# largest few with the rank, its local (i, j, k), the global one and whether the rank owns the cell or holds a halo
++# copy. A halo copy that differs while the owner agrees is a halo read before it was current.
++
++using JLD2, Printf
++
++const width = 6           # columns on each side of a seam
++const shown = 6           # differences listed per field
++const tolerance = 1e-12   # relative to the field's largest value
++
++function compare_halos(serial_dir, split_dir, step)
++    serial = load(joinpath(serial_dir, "halos_step$step.jld2"))
++    rank_files = sort(filter(f -> startswith(f, "halos_step$(step)_rank"), readdir(split_dir)),
++                      by = f -> parse(Int, match(r"_rank(\d+)", f)[1]))
++    ranks = [load(joinpath(split_dir, f)) for f in rank_files]
++    seams = [r["i_offset"] for r in ranks[2:end]]   # the last column of the rank to the west of each seam
++    near_seam(i) = any(s - width < i ≤ s + width for s in seams)
++
++    println("== step $step: $(length(ranks)) ranks, seams after global columns $(join(seams, ", "))")
++    names = sort(collect(keys(serial["fields"])))
++    missing_names = filter(n -> !all(haskey(r["fields"], n) for r in ranks), names)
++    isempty(missing_names) || println("   not in every rank file: ", join(missing_names, ", "))
++
++    results = []
++    for name in setdiff(names, missing_names)
++        a, a₀ = serial["fields"][name]
++        scale = max(maximum(abs, a), eps())
++        found = Tuple{Float64, String}[]
++        for (r, ranked) in enumerate(ranks)
++            b, b₀ = ranked["fields"][name]
++            ndims(b) == ndims(a) || continue
++            offset, Nxl, Ny = ranked["i_offset"], ranked["Nx_local"], ranked["Ny"]
++            for I in CartesianIndices(b)
++                il, jl, kl = Tuple(I) .+ b₀ .- 1
++                ig = il + offset
++                near_seam(ig) || continue
++                Ia = (ig, jl, kl) .- a₀ .+ 1
++                all(1 .≤ Ia .≤ size(a)) || continue
++                d = abs(b[I] - a[Ia...]) / scale
++                d > tolerance || continue
++                where = 1 ≤ il ≤ Nxl && 1 ≤ jl ≤ Ny ? "own" : "halo"
++                push!(found, (d, @sprintf("rank %d local (%d, %d, %d) = global (%d, %d, %d) %s: %.2e",
++                                          r - 1, il, jl, kl, ig, jl, kl, where, d)))
++            end
++        end
++        push!(results, (name, found))
++    end
++
++    sort!(results, by = r -> isempty(r[2]) ? 0.0 : -maximum(first, r[2]))
++    for (name, found) in results
++        isempty(found) && continue
++        sort!(found; by = first, rev = true)
++        nown = count(f -> occursin(" own:", f[2]), found)
++        println("   $name: $(length(found)) values ($nown own, $(length(found) - nown) halo); largest:")
++        foreach(f -> println("      ", f[2]), found[1:min(shown, end)])
++    end
++    agree = [name for (name, found) in results if isempty(found)]
++    println("   agree near the seams: ", isempty(agree) ? "none" : join(agree, ", "))
++end
++
++serial_dir, split_dir = ARGS[1], ARGS[2]
++steps = length(ARGS) > 2 ? parse.(Int, ARGS[3:end]) : [0, 1]
++foreach(step -> compare_halos(serial_dir, split_dir, step), steps)
+diff --git a/halos_test.jl b/halos_test.jl
+new file mode 100644
+index 0000000..0b3f59d
+--- /dev/null
++++ b/halos_test.jl
+@@ -0,0 +1,69 @@
++# [test] halo_steps = N: save every field of the coupled model, halos included, after the initialization (step 0) and
++# after each of the first N steps, then stop. Run on 1 GPU and on several, then compare the stored values near the
++# seams, halos included, at the same global (i, j, k): analysis/compare_halos.jl. A halo value read before it is
++# current shows there before the interior differs. Included by panarctic.jl in place of run!.
++
++using JLD2
++using Oceananigans.Fields: Field
++using Oceananigans.Grids: AbstractGrid
++using Oceananigans.DistributedComputations: all_reduce
++
++# Every Field inside x (named tuples and structs, to `depth` levels), as (array with halos, first indices)
++function collect_fields!(out, prefix, x, depth)
++    if x isa Field
++        out[prefix] = (Array(parent(x.data)), first.(axes(x.data)))
++    elseif depth > 0 && x isa Union{NamedTuple, Tuple}
++        for (name, value) in pairs(x)
++            collect_fields!(out, "$prefix.$name", value, depth - 1)
++        end
++    elseif depth > 0 && isstructtype(typeof(x)) && !(x isa Union{AbstractGrid, AbstractArray, Number, Function, Module, Symbol, String})
++        for name in fieldnames(typeof(x))
++            isdefined(x, name) && collect_fields!(out, "$prefix.$name", getfield(x, name), depth - 1)
++        end
++    end
++    return out
++end
++
++function stored_fields()
++    out = Dict{String, Any}()
++    collect_fields!(out, "ocean", merge(child.velocities, child.tracers, (; η = child.free_surface.displacement)), 1)
++    ice = sea_ice.model
++    collect_fields!(out, "ice", merge(ice.velocities, (; h = ice.ice_thickness, ℵ = ice.ice_concentration)), 1)
++    collect_fields!(out, "ice.dynamics", ice.dynamics, 3)   # auxiliaries (stresses) and external stresses
++    interfaces = coupled_model.interfaces
++    for name in (:atmosphere_ocean_interface, :atmosphere_sea_ice_interface, :sea_ice_ocean_interface)
++        interface = getproperty(interfaces, name)
++        isnothing(interface) || collect_fields!(out, "$name.fluxes", interface.fluxes, 2)
++    end
++    collect_fields!(out, "net_fluxes", interfaces.net_fluxes, 3)
++    collect_fields!(out, "atmosphere_state", interfaces.exchanger.atmosphere.state, 2)   # atmosphere on the ocean grid
++    return out
++end
++
++# Global x index of the rank's first column (split in x only)
++Nx_local = size(child.grid, 1)
++if arch isa Distributed
++    widths = zeros(Int, prod(arch.ranks))
++    widths[rank + 1] = Nx_local
++    widths = all_reduce(+, widths, arch)
++    i_offset = sum(widths[1:rank])
++else
++    i_offset = 0
++end
++
++function save_stored_fields(step)
++    suffix = arch isa Distributed ? "_rank$rank" : ""
++    file = joinpath(output_dir, "halos_step$(step)$(suffix).jld2")
++    fields = stored_fields()
++    jldsave(file; fields, i_offset, Nx_local, Ny = size(child.grid, 2), Nz = size(child.grid, 3))
++    @info "[test] halo_steps: step $step, $(length(fields)) fields saved to $(file)"
++end
++
++halo_steps = config["test"]["halo_steps"]
++Oceananigans.initialize!(simulation)   # computes the fluxes for the first step
++save_stored_fields(0)
++for step in 1:halo_steps
++    time_step!(simulation)
++    save_stored_fields(step)
++end
++exit()
+diff --git a/panarctic.jl b/panarctic.jl
+index 86a082d..7401510 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -377,4 +377,7 @@ simulation.output_writers[:checkpointer] = Checkpointer(coupled_model;
+ # GPU arrays (small boundary rows, so this is cheap).
+ restart && CUDA.@allowscalar set!(simulation; checkpoint = :latest)
+ 
++# [test] halo_steps = N: save every field, halos included, after the first N steps and stop (halos_test.jl)
++haskey(get(config, "test", Dict{String, Any}()), "halo_steps") && include("halos_test.jl")
++
+ run!(simulation)
+-- 
+2.43.0
+
