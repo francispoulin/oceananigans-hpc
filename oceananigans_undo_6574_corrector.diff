@@ -1,0 +1,13 @@
+diff --git a/src/Models/HydrostaticFreeSurfaceModels/SplitExplicitFreeSurfaces/barotropic_split_explicit_corrector.jl b/src/Models/HydrostaticFreeSurfaceModels/SplitExplicitFreeSurfaces/barotropic_split_explicit_corrector.jl
+index ebe15b3..8a62bfb 100644
+--- a/src/Models/HydrostaticFreeSurfaceModels/SplitExplicitFreeSurfaces/barotropic_split_explicit_corrector.jl
++++ b/src/Models/HydrostaticFreeSurfaceModels/SplitExplicitFreeSurfaces/barotropic_split_explicit_corrector.jl
+@@ -156,7 +156,7 @@ end
+ correct_boundary_columns!(bc, side, velocity, transport) = nothing
+ 
+ # The columns along the face span the range the boundary step covers
+-boundary_columns(grid, d) = KernelParameters(open_boundary_range(Center(), topology(grid, d), size(grid, d), halo_size(grid, d)))
++boundary_columns(grid, d) = KernelParameters(1:size(grid, d))   # as before #6574: the rank's own columns only
+ 
+ correct_boundary_columns!(::RNFBC, ::West,  u, U) = launch!(architecture(u.grid), u.grid, boundary_columns(u.grid, 2), _correct_x_boundary_columns!, u, U, u.grid, 1)
+ correct_boundary_columns!(::RNFBC, ::East,  u, U) = launch!(architecture(u.grid), u.grid, boundary_columns(u.grid, 2), _correct_x_boundary_columns!, u, U, u.grid, size(u.grid, 1) + 1)
