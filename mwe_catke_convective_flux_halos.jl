@@ -11,7 +11,8 @@
 #
 # Expected (Oceananigans 0.118.3 and main, 2026-12-14):
 #   (no argument)   u differs near the surface at the seam face (global i = Nx/2 + 1) from the second step on;
-#                   rank 1's Jᵇ[0, j, 1] is 0 while the one-rank Jᵇ there is positive
+#                   rank 1's Jᵇ[0, j, 1] is 0 while the one-rank Jᵇ there is positive, so its halo κu has no convection
+#                   (CATKE's convective length needs Jᵇ > 0 and N² < 0: with strong stratification nothing differs)
 #   fix             agrees to round-off: Jᵇ and Jʳ are exchanged before the diffusivities are computed
 # Static z, so that the z-star pressure halos (mwe_pressure_corner_halos.jl) play no part.
 
@@ -50,8 +51,8 @@ function convecting_model(arch)
                                         closure = CATKEVerticalDiffusivity(), momentum_advection = nothing,
                                         free_surface = SplitExplicitFreeSurface(; substeps = 10),
                                         boundary_conditions = (b = b_bcs, u = u_bcs))
-    set!(model, b = (x, y, z) -> 1e-5 * z, e = 1e-6)
-    for _ in 1:4
+    set!(model, b = (x, y, z) -> 1e-7 * z, e = 1e-6)   # weak stratification: the surface cooling makes N² < 0 in the first step
+    for _ in 1:8
         time_step!(model, 10minutes)
     end
     return model
@@ -72,6 +73,8 @@ for r in 0:1
                 fix ? " with the fix" : "", rank, diff, maximum(abs, u₁), string(Tuple(at) .+ (offset, 0, 0)))
         rank == 1 && @printf("  Jᵇ at the seam, global column %d: one rank %.4e, rank 1's halo %.4e\n",
                              Nx ÷ 2, serial.closure_fields.Jᵇ[Nx ÷ 2, 1, 1], split.closure_fields.Jᵇ[0, 1, 1])
+        rank == 1 && @printf("  κu at the seam, global column %d, top face: one rank %.4e, rank 1's halo %.4e\n",
+                             Nx ÷ 2, serial.closure_fields.κu[Nx ÷ 2, 1, Nz], split.closure_fields.κu[0, 1, Nz])
     end
     MPI.Barrier(MPI.COMM_WORLD)
 end
