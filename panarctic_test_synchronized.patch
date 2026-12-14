@@ -1,0 +1,28 @@
+From 4ef23513c7d406f0ba014281402744a2a20dbd7c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 07:21:36 -0500
+Subject: [PATCH] [test] synchronized_communication = true: blocking halo
+ exchanges on split grids
+
+---
+ setup.jl | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/setup.jl b/setup.jl
+index 5df63f3..781b55a 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -27,7 +27,9 @@ Py == 1 || launched_ranks == 1 ||
+ prefetching = @isdefined(prefetch_stage)   # prefetch.jl: the whole grid, on the CPU, without its sea floor
+ device_architecture = config["architecture"] == "GPU" && !prefetching ? GPU() : CPU()
+ arch = Px * Py == 1 || launched_ranks == 1 || prefetching ? device_architecture :
+-       Distributed(device_architecture; partition = Partition(Px, Py))
++       Distributed(device_architecture; partition = Partition(Px, Py),
++                   # [test] synchronized_communication = true: blocking halo exchanges (no overlap with computation)
++                   synchronized_communication = get(get(config, "test", Dict{String, Any}()), "synchronized_communication", false))
+ rank = arch isa Distributed ? arch.local_rank : 0
+ 
+ # ## Grid
+-- 
+2.43.0
+
