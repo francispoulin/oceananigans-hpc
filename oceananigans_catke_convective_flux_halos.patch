@@ -1,0 +1,101 @@
+From 011388d7db2a11d9a58c38e3b5d4e6e954a0b826 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 09:06:17 -0500
+Subject: [PATCH] Exchange CATKE's surface buoyancy flux halos before computing
+ the diffusivities
+
+---
+ .../catke_vertical_diffusivity.jl             |  3 ++
+ test/mpi/catke_halos.jl                       | 52 +++++++++++++++++++
+ test/setup/run_mpi_tests.jl                   |  2 +-
+ 3 files changed, 56 insertions(+), 1 deletion(-)
+ create mode 100644 test/mpi/catke_halos.jl
+
+diff --git a/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/catke_vertical_diffusivity.jl b/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/catke_vertical_diffusivity.jl
+index b9ab52a..4d0626d 100644
+--- a/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/catke_vertical_diffusivity.jl
++++ b/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/catke_vertical_diffusivity.jl
+@@ -299,6 +299,9 @@ function TurbulenceClosures.compute_closure_fields!(closure_fields, closure::Fla
+     tracers = buoyancy_tracers(model)
+     buoyancy = buoyancy_force(model)
+ 
++    # Jᵇ and Jʳ are updated in the interior only, but read here in the horizontal halos too
++    fill_halo_regions!((closure_fields.Jᵇ, closure_fields.Jʳ))
++
+     launch!(arch, grid, parameters,
+             compute_CATKE_closure_fields!,
+             closure_fields, grid, closure, velocities, tracers, buoyancy)
+diff --git a/test/mpi/catke_halos.jl b/test/mpi/catke_halos.jl
+new file mode 100644
+index 0000000..0d9d414
+--- /dev/null
++++ b/test/mpi/catke_halos.jl
+@@ -0,0 +1,52 @@
++include(joinpath(@__DIR__, "..", "setup", "dependencies_for_runtests.jl"))
++
++using MPI
++MPI.Initialized() || MPI.Init(threadlevel=:multiple)
++
++using Oceananigans.Architectures: cpu_architecture
++using Oceananigans.DistributedComputations: partition, reconstruct_global_grid
++
++# # CATKE with surface convection on a partitioned grid
++#
++# Run on 4 ranks, e.g.
++#
++#   $ MPI_TEST=true mpiexec -n 4 julia --project test/mpi/catke_halos.jl
++#
++# Surface cooling over weak stratification makes CATKE convect from the first step, and a surface
++# stress gives the viscosity something to act on. The partitioned and serial runs must agree.
++
++function convecting_model(grid)
++    b_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(1e-7))
++    τ_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(-1e-4))
++    model = HydrostaticFreeSurfaceModel(grid; tracers = :b, buoyancy = BuoyancyTracer(),
++                                        closure = CATKEVerticalDiffusivity(),
++                                        free_surface = SplitExplicitFreeSurface(grid; substeps = 10),
++                                        boundary_conditions = (b = b_bcs, u = τ_bcs, v = τ_bcs))
++    set!(model, b = (x, y, z) -> 1e-7 * z, e = 1e-6)
++    for _ in 1:8
++        time_step!(model, 600)
++    end
++    return model
++end
++
++@testset "Distributed CATKE with surface convection" begin
++    for arch in archs
++        cpu_arch = cpu_architecture(arch)
++
++        grid = RectilinearGrid(arch, size=(32, 32, 16), x=(0, 160e3), y=(0, 160e3), z=(-200, 0),
++                               halo=(4, 4, 4), topology=(Bounded, Bounded, Bounded))
++
++        mp = convecting_model(grid)
++        ms = convecting_model(reconstruct_global_grid(grid))
++
++        up = interior(on_architecture(cpu_arch, mp.velocities.u))
++        vp = interior(on_architecture(cpu_arch, mp.velocities.v))
++        us = partition(interior(on_architecture(CPU(), ms.velocities.u)), cpu_arch, size(up))
++        vs = partition(interior(on_architecture(CPU(), ms.velocities.v)), cpu_arch, size(vp))
++
++        @testset "serial vs distributed [$(typeof(arch.partition))]" begin
++            @test all(isapprox.(up, us))
++            @test all(isapprox.(vp, vs))
++        end
++    end
++end
+diff --git a/test/setup/run_mpi_tests.jl b/test/setup/run_mpi_tests.jl
+index d11bf4d..ae2a5b5 100644
+--- a/test/setup/run_mpi_tests.jl
++++ b/test/setup/run_mpi_tests.jl
+@@ -3,7 +3,7 @@
+ const mpi_groups = Dict(
+     "distributed"                           => ["mpi/architectures", "mpi/models", "mpi/boundary_transport", "mpi/distributed_communication", "mpi/zarr_writer"],
+     "distributed_solvers"                   => ["mpi/transpose", "mpi/poisson_solvers", "mpi/conjugate_gradient_solver"],
+-    "distributed_hydrostatic_model"         => ["mpi/hydrostatic_model", "mpi/split_explicit_boundaries"],
++    "distributed_hydrostatic_model"         => ["mpi/hydrostatic_model", "mpi/split_explicit_boundaries", "mpi/catke_halos"],
+     "distributed_hydrostatic_regression"    => ["regression/hydrostatic"],
+     "distributed_nonhydrostatic_regression" => ["regression/nonhydrostatic"],
+     "distributed_memory_allocation"         => ["memory_allocation/memory_allocation"],
+-- 
+2.43.0
+
