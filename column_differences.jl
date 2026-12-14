@@ -1,6 +1,7 @@
 # For saved fields ([test] halo_steps), the largest difference between 1 GPU and a split run in every owned global
-# column, to see whether differences sit at the seam, fill one rank, or are everywhere. Rows (j) include the halo rows
-# that were saved; columns are the owned ones only. Columns that agree exactly are not printed.
+# column, to see whether differences sit at the seam, fill one rank, or are everywhere. Owned columns, interior rows
+# and levels only (1 ≤ j ≤ Ny, 1 ≤ k ≤ Nz; set HALOS=1 to include the saved halo rows and levels). Columns that agree
+# exactly are not printed.
 #
 #     julia --project=. column_differences.jl output/<1-GPU run> output/<split run> step field [field ...]
 
@@ -14,6 +15,8 @@ serial = load(joinpath(serial_dir, "halos_step$step.jld2"))
 rank_files = sort(filter(f -> startswith(f, "halos_step$(step)_rank"), readdir(split_dir)),
                   by = f -> parse(Int, match(r"_rank(\d+)", f)[1]))
 ranks = [load(joinpath(split_dir, f)) for f in rank_files]
+halos = get(ENV, "HALOS", "0") == "1"
+Ny, Nz = serial["Ny"], serial["Nz"]
 
 for name in names
     s, s0 = serial["fields"][name]
@@ -29,6 +32,7 @@ for name in names
             n, worst, where = 0, 0.0, (0, 0)
             for ja in axes(a, 2), ka in axes(a, 3)
                 j, k = ja + a0[2] - 1, ka + a0[3] - 1
+                halos || (1 ≤ j ≤ Ny && (size(a, 3) == 1 || 1 ≤ k ≤ Nz)) || continue   # 2D fields: any k
                 I = (ig, j, k) .- s0 .+ 1
                 all(1 .≤ I .≤ size(s)) || continue
                 x, y = s[I...], a[ia, ja, ka]
