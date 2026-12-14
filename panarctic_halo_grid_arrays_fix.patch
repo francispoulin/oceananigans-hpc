@@ -1,0 +1,27 @@
+From a85adb8537f7c598fb36fcbea5a020027872ed29 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 22:57:53 -0500
+Subject: [PATCH] [test] halo_steps: skip ZeroField and other non-Field
+ AbstractFields when saving grid arrays
+
+---
+ halos_test.jl | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/halos_test.jl b/halos_test.jl
+index 4efed3d..3c17e76 100644
+--- a/halos_test.jl
++++ b/halos_test.jl
+@@ -12,7 +12,8 @@ using Oceananigans.DistributedComputations: all_reduce
+ function collect_fields!(out, prefix, x, depth)
+     if x isa Field
+         out[prefix] = (Array(parent(x.data)), first.(axes(x.data)))
+-    elseif x isa AbstractArray && ndims(x) == 3 && Base.has_offset_axes(x)   # grid arrays with halos (bottom height, z-star σ)
++    elseif x isa AbstractArray && !(x isa Oceananigans.Fields.AbstractField) && ndims(x) == 3 && Base.has_offset_axes(x)
++        # grid arrays with halos (bottom height, z-star σ); not ZeroField and the like, which have no axes of their own
+         out[prefix] = (Array(parent(x)), first.(axes(x)))
+     elseif depth > 0 && x isa Union{NamedTuple, Tuple}
+         for (name, value) in pairs(x)
+-- 
+2.43.0
+
