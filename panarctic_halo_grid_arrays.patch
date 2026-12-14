@@ -1,0 +1,30 @@
+From 1b87f0f886a57a5e121be8370d53cf071cdd65de Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 22:52:03 -0500
+Subject: [PATCH] =?UTF-8?q?[test]=20halo=5Fsteps:=20also=20save=20the=20gr?=
+ =?UTF-8?q?id's=203D=20arrays=20with=20halos=20(bottom=20height,=20z-star?=
+ =?UTF-8?q?=20=CF=83)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ halos_test.jl | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/halos_test.jl b/halos_test.jl
+index 8b3f422..4efed3d 100644
+--- a/halos_test.jl
++++ b/halos_test.jl
+@@ -12,6 +12,8 @@ using Oceananigans.DistributedComputations: all_reduce
+ function collect_fields!(out, prefix, x, depth)
+     if x isa Field
+         out[prefix] = (Array(parent(x.data)), first.(axes(x.data)))
++    elseif x isa AbstractArray && ndims(x) == 3 && Base.has_offset_axes(x)   # grid arrays with halos (bottom height, z-star σ)
++        out[prefix] = (Array(parent(x)), first.(axes(x)))
+     elseif depth > 0 && x isa Union{NamedTuple, Tuple}
+         for (name, value) in pairs(x)
+             collect_fields!(out, "$prefix.$name", value, depth - 1)
+-- 
+2.43.0
+
