@@ -46,7 +46,7 @@ function convecting_model(arch)
                            topology = (Bounded, Periodic, Bounded))
     b_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(1e-7))     # surface cooling: convection, Jᵇ > 0
     u_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(-1e-4))    # wind stress, so that the viscosity matters
-    model = HydrostaticFreeSurfaceModel(grid; tracers = (:b, :e), buoyancy = BuoyancyTracer(),
+    model = HydrostaticFreeSurfaceModel(grid; tracers = :b, buoyancy = BuoyancyTracer(),     # CATKE adds e
                                         closure = CATKEVerticalDiffusivity(), momentum_advection = nothing,
                                         free_surface = SplitExplicitFreeSurface(; substeps = 10),
                                         boundary_conditions = (b = b_bcs, u = u_bcs))
