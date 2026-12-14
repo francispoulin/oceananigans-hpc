@@ -1,7 +1,7 @@
 # Hydrostatic pressure in the halo corners on a grid split in x, with z-star: the same stratified flow on one rank
 # and on two, compared after a few steps.
 #
-#     mpiexec -n 2 julia --project=. mwe_pressure_corner_halos.jl [static] [fix]
+#     mpiexec -n 2 julia --project=. mwe_pressure_corner_halos.jl [static] [fix | pr6291]
 #
 # pHY′ is computed over the horizontal halos too and its halos are then filled locally only; the bottom/top fill covers
 # the interior columns only, so pHY′[0, j, 0] (an x-halo column, below the bottom) is never set on rank 1. With z-star,
@@ -12,6 +12,8 @@
 #   static          agrees to round-off (no chain-rule term)
 #   fix             agrees to round-off: the pressure kernel also sets the first halo below the bottom and above the top
 #                   of every column it computes, as pHY′'s default (flux) boundary condition fills them
+#   pr6291          CliMA/Oceananigans.jl#6291 ported to 0.118.3: the bottom/top halo fill launched over the columns
+#                   the pressure is computed on; agrees to round-off as fix
 
 using MPI
 MPI.Init()
@@ -23,6 +25,7 @@ using Printf
 
 zstar = "static" ∉ ARGS
 fix   = "fix" ∈ ARGS
+pr6291 = "pr6291" ∈ ARGS
 
 fix && @eval Oceananigans.Models.NonhydrostaticModels begin
     @kernel function _update_hydrostatic_pressure!(pHY′, grid, buoyancy, C)
@@ -35,6 +38,18 @@ fix && @eval Oceananigans.Models.NonhydrostaticModels begin
             @inbounds pHY′[i, j, k] = pᵏ
         end
         @inbounds pHY′[i, j, 0] = pᵏ
+    end
+end
+
+using Oceananigans.BoundaryConditions: _fill_bottom_and_top_halo!
+using Oceananigans.Fields: instantiated_location
+
+pr6291 && @eval Oceananigans.Models.NonhydrostaticModels begin
+    function update_hydrostatic_pressure!(pHY′, arch, grid, buoyancy, tracers; parameters = surface_kernel_parameters(grid))
+        launch!(arch, grid, parameters, _update_hydrostatic_pressure!, pHY′, grid, buoyancy, tracers)
+        bcs = pHY′.boundary_conditions
+        launch!(arch, grid, parameters, $(_fill_bottom_and_top_halo!), pHY′, bcs.bottom, bcs.top, $(instantiated_location)(pHY′), grid, ())
+        return nothing
     end
 end
 
@@ -72,7 +87,7 @@ diff, at = findmax(d)
 for r in 0:1
     if r == rank
         @printf("%s%s, rank %d: max |Δu| %.2e of max |u| %.2e at global (i, j, k) = %s; at k = 1 %.2e, k = Nz %.2e, other k %.2e\n",
-                zstar ? "z-star" : "static z", fix ? " with the fix" : "", rank, diff, maximum(abs, u₁),
+                zstar ? "z-star" : "static z", fix ? " with the fix" : pr6291 ? " with #6291" : "", rank, diff, maximum(abs, u₁),
                 string(Tuple(at) .+ (offset, 0, 0)), maximum(d[:, :, 1]), maximum(d[:, :, Nz]), maximum(d[:, :, 2:Nz-1]))
         rank == 1 && @printf("  pHY′ below the bottom at the seam, global column %d: one rank %.4e, rank 1's halo %.4e\n",
                              Nx ÷ 2, serial.pressure.pHY′[Nx ÷ 2, 1, 0], split.pressure.pHY′[0, 1, 0])
