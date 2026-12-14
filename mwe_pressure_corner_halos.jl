@@ -67,8 +67,8 @@ function stratified_model(arch)
     model = HydrostaticFreeSurfaceModel(grid; tracers = :b, buoyancy = BuoyancyTracer(), momentum_advection = nothing,
                                         free_surface = SplitExplicitFreeSurface(; substeps = 20),
                                         timestepper = :SplitRungeKutta3, vertical...)
-    # stratified, with a horizontal gradient across the seam: the flow moves η, so z-star's grid slopes are not zero
-    set!(model, b = (x, y, z) -> 1e-2 * (1 + z / H) + 1e-3 * exp(-(x - Lx / 2)^2 / (Lx / 8)^2))
+    # stratified, with a buoyancy bump west of the seam: η then slopes across the seam, so z-star's grid slope there is not zero
+    set!(model, b = (x, y, z) -> 1e-2 * (1 + z / H) + 1e-3 * exp(-(x - 0.4Lx)^2 / (Lx / 8)^2))   # off the seam: a bump centred on it keeps ∂x z = 0 there
     for _ in 1:10                            # √(gH) ≈ 100 m/s: 1-minute steps and 20 substeps keep the barotropic CFL ≈ 0.1
         time_step!(model, 1minute)
     end
