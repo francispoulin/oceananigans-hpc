@@ -1,0 +1,177 @@
+From a549fbc2822b472a27b669883426584071296162 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 20:32:16 -0500
+Subject: [PATCH] session.sh: keep Julia (and MPI) up between tests, so
+ compiling is paid once; tests end the request instead of exit() in a session
+
+---
+ .gitignore         |  3 +++
+ halos_test.jl      |  2 +-
+ ocean_only_test.jl |  2 +-
+ session.jl         | 53 +++++++++++++++++++++++++++++++++++++++
+ session.sh         | 62 ++++++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 120 insertions(+), 2 deletions(-)
+ create mode 100644 session.jl
+ create mode 100644 session.sh
+
+diff --git a/.gitignore b/.gitignore
+index b78401e..d0bf8be 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -5,3 +5,6 @@ test/work/
+ test/work_real_data/
+ *.cov
+ lcov.info
++
++# Julia sessions kept up between tests (session.sh)
++session/
+diff --git a/halos_test.jl b/halos_test.jl
+index 5e36583..43cc906 100644
+--- a/halos_test.jl
++++ b/halos_test.jl
+@@ -67,4 +67,4 @@ for step in 1:halo_steps
+     time_step!(simulation)
+     save_stored_fields(step)
+ end
+-exit()
++isdefined(Main, :end_of_test) ? end_of_test() : exit()   # in a session (session.sh): end the request, keep Julia up
+diff --git a/ocean_only_test.jl b/ocean_only_test.jl
+index 65b8fef..b3d06f6 100644
+--- a/ocean_only_test.jl
++++ b/ocean_only_test.jl
+@@ -27,4 +27,4 @@ ocean.output_writers[:ocean] = JLD2Writer(child, outputs; filename = ocean_outpu
+       ", no sea ice, atmosphere or land"
+ run!(ocean)
+ @info "Ocean-only test done"
+-exit()
++isdefined(Main, :end_of_test) ? end_of_test() : exit()   # in a session (session.sh): end the request, keep Julia up
+diff --git a/session.jl b/session.jl
+new file mode 100644
+index 0000000..a24e0aa
+--- /dev/null
++++ b/session.jl
+@@ -0,0 +1,53 @@
++# A Julia session that stays up between tests, so that compiling (~30 min) is paid once; started and
++# driven by session.sh. Each request is Julia code in session/<name>/request_<n>.jl; every rank runs it
++# in Main, as if typed in the REPL, then writes session/<name>/done_<n>_<rank>. No MPI here: under
++# mpiexec each rank waits for the same files, and the code it runs does its own communication.
++
++session_name = ARGS[1]
++session_dir  = joinpath(pwd(), "session", session_name)
++session_rank = parse(Int, get(ENV, "OMPI_COMM_WORLD_RANK", get(ENV, "PMI_RANK", "0")))
++session_size = parse(Int, get(ENV, "OMPI_COMM_WORLD_SIZE", get(ENV, "PMI_SIZE", "1")))
++session_rank == 0 && write(joinpath(session_dir, "size"), string(session_size))
++
++# The tests (halos_test.jl, ocean_only_test.jl) call this instead of exit() when it is defined
++struct TestDone <: Exception end
++end_of_test() = throw(TestDone())
++
++function serve_requests()
++    logger = Base.CoreLogging.global_logger()   # panarctic.jl wraps it for the ranks; unwrapped again before each request
++    n = 0
++    session_rank == 0 && @info "[session $session_name] ready ($session_size rank(s)): bash session.sh run $session_name <config.toml or code>"
++    while true
++        n += 1
++        request = joinpath(session_dir, "request_$n.jl")
++        while !isfile(request)
++            sleep(1)
++        end
++        code = read(request, String)
++        done = joinpath(session_dir, "done_$(n)_$(session_rank)")
++        if strip(code) == "stop"
++            write(done, "stopped\n")
++            return nothing
++        end
++        Base.CoreLogging.global_logger(logger)
++        GC.gc(true)
++        start = time()
++        status = "ok"
++        try
++            # relative includes in the request resolve from the folder the session started in
++            Base.invokelatest(include_string, Main, code, joinpath(pwd(), "session_request_$n.jl"))
++        catch error
++            cause = error
++            while cause isa LoadError
++                cause = cause.error
++            end
++            if !(cause isa TestDone)
++                status = "error: " * first(sprint(showerror, cause), 300)
++                @error "[session $session_name] request $n failed on rank $session_rank" exception = (error, catch_backtrace())
++            end
++        end
++        write(done, "request $n, rank $session_rank: $status, $(round((time() - start) / 60, digits = 1)) min\n")
++    end
++end
++
++serve_requests()
+diff --git a/session.sh b/session.sh
+new file mode 100644
+index 0000000..7694606
+--- /dev/null
++++ b/session.sh
+@@ -0,0 +1,62 @@
++#!/bin/bash
++# Keep Julia (and MPI) running between tests, so that compiling is paid once (~30 min on pelee) and
++# each later test takes minutes. From the PanArcticShenanigans folder, after ocean_setup:
++#
++#   bash session.sh start two --gpus 2 --gpu-ids 0,1          # start a 2-GPU session named "two"
++#   bash session.sh start one --gpus 1 --gpu-ids 0            # or a 1-GPU session named "one"
++#   bash session.sh run two config_smoke_2gpus_halos.toml     # panarctic.jl with this config
++#   bash session.sh run two 'include("analysis/x.jl")'        # any Julia code, run on every rank in Main
++#   bash session.sh stop two
++#
++# `run` waits, printing the session's log as it goes, and ends with each rank's status. The first
++# request pays the compiling. Re-including panarctic.jl also redefines the patches (method overrides),
++# so a changed fix needs no restart. If a request fails on one rank only, the others can hang in a
++# collective call: kill the session (pid printed by start) and start it again.
++set -eo pipefail
++shopt -s nullglob
++: "${OCEAN_HPC_ROOT:?run ocean_setup first}"
++cmd="${1:?usage: bash session.sh start|run|stop <name> ...}"
++name="${2:?usage: bash session.sh start|run|stop <name> ...}"
++shift 2
++dir="session/$name"
++
++case "$cmd" in
++start)
++    [[ -d "$dir" ]] && { echo "$dir exists: stop that session first, or remove $dir if it is no longer running"; exit 1; }
++    mkdir -p "$dir"
++    bash "$OCEAN_HPC_ROOT/tools/run_local.sh" "$@" --job-name "session_$name" session.jl "$name"
++    ;;
++run|stop)
++    [[ -d "$dir" ]] || { echo "no session $name (bash session.sh start $name ...)"; exit 1; }
++    log=$(ls -t logs/session_"$name"_*.out 2>/dev/null | head -1 || true)
++    [[ -n "$log" ]] || { echo "no log for session $name in logs/"; exit 1; }
++    if [[ "$cmd" == stop ]]; then
++        code=stop
++    else
++        code="${1:?give a config (.toml) or Julia code}"
++        [[ "$code" == *.toml ]] && code="empty!(ARGS); push!(ARGS, \"$code\"); include(\"panarctic.jl\")"
++    fi
++    for ((i = 0; i < 600; i++)); do [[ -f "$dir/size" ]] && break; sleep 1; done
++    size=$(cat "$dir/size" 2>/dev/null) || { echo "session $name has not started (see $log)"; exit 1; }
++    requests=("$dir"/request_*.jl); k=$(( ${#requests[@]} + 1 ))
++    from=$(( $(wc -l < "$log") + 1 ))
++    printf '%s\n' "$code" > "$dir/next.tmp"
++    mv "$dir/next.tmp" "$dir/request_$k.jl"
++    echo "request $k sent to session $name ($size rank(s)); log $log"
++    while true; do
++        lines=$(wc -l < "$log")
++        if (( lines >= from )); then sed -n "${from},${lines}p" "$log"; from=$((lines + 1)); fi
++        done_files=("$dir"/done_"$k"_*)
++        (( ${#done_files[@]} >= size )) && break
++        if grep -q "finished, exit status" "$log"; then echo "session $name has ended"; rm -rf "$dir"; exit 1; fi
++        sleep 2
++    done
++    lines=$(wc -l < "$log"); (( lines >= from )) && sed -n "${from},${lines}p" "$log"
++    cat "$dir"/done_"$k"_*
++    failed=0; grep -q "error" "$dir"/done_"$k"_* && failed=1
++    [[ "$cmd" == stop ]] && rm -rf "$dir"
++    exit $failed
++    ;;
++*)
++    echo "usage: bash session.sh start|run|stop <name> ..."; exit 1 ;;
++esac
+-- 
+2.43.0
+
