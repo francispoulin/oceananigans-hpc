@@ -1,0 +1,110 @@
+From 36581b254b3c5fe09fc62f6f56220f84989c5385 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 23:08:59 -0500
+Subject: [PATCH] [test] halo_substeps: save every stored field at points
+ inside each RK stage of the first step (steps 101, 102, ...); also the
+ transport velocities
+
+---
+ halo_substeps.jl | 49 ++++++++++++++++++++++++++++++++++++++++++++++++
+ halos_test.jl    | 16 ++++++++++++++++
+ 2 files changed, 65 insertions(+)
+ create mode 100644 halo_substeps.jl
+
+diff --git a/halo_substeps.jl b/halo_substeps.jl
+new file mode 100644
+index 0000000..d84f30f
+--- /dev/null
++++ b/halo_substeps.jl
+@@ -0,0 +1,49 @@
++# [test] halo_substeps = true (with halo_steps): Oceananigans 0.118.3's split-explicit RK substep, unchanged except for
++# hooks that save every stored field (halos_test.jl) at points inside each stage of the first time step, to find the
++# first point where 1 and 2 GPUs differ. Included into Oceananigans.Models.HydrostaticFreeSurfaceModels by halos_test.jl.
++
++substep_hook(model, label) = (isdefined(Main, :save_substep) && Base.invokelatest(Main.save_substep, model, label); nothing)
++
++function TimeSteppers.rk_substep!(model, free_surface, grid, Δτ, callbacks)
++    substep_hook(model, "start")
++    @apply_regionally begin
++        update_transport_velocities!(model.transport_velocities, model.velocities, free_surface)
++
++        compute_momentum_flux_bcs!(model)
++        rk_substep_velocities!(model.velocities, model, Δτ)
++        mask_immersed_horizontal_velocities!(model.velocities)
++    end
++    substep_hook(model, "velocities")
++
++    # Advance the free surface with the change the column actually underwent, boundary drain included
++    compute_free_surface_tendency!(grid, model, free_surface, Δτ)
++    step_free_surface!(free_surface, model, model.timestepper, Δτ)
++    substep_hook(model, "free surface")
++
++    @apply_regionally compute_transport_velocities!(model, free_surface)
++    substep_hook(model, "transport velocities")
++
++    u, v, _ = model.velocities
++    fill_halo_regions!((u, v), model.clock, fields(model); async=true)
++
++    @apply_regionally compute_tracer_tendencies!(model)
++    execute_tracer_tendency_callbacks!(model, callbacks)
++
++    @apply_regionally begin
++        # The barotropic correction integrates over the column, so it must follow the grid update
++        rk_substep_grid!(grid, model, model.vertical_coordinate, Δτ)
++
++        correct_barotropic_mode!(model, Δτ)
++
++        # Open boundaries see the corrected velocity, which the interior keeps
++        step_boundary_conditions!((u, v), model.clock, fields(model), Δτ)
++
++        # Bring the radiated boundary columns back onto the barotropic transport
++        correct_radiating_boundary_columns!(model, free_surface)
++        substep_hook(model, "barotropic correction and open sides")
++        rk_substep_tracers!(model.tracers, model, Δτ)
++    end
++    substep_hook(model, "tracers")
++
++    return nothing
++end
+diff --git a/halos_test.jl b/halos_test.jl
+index 3c17e76..f502288 100644
+--- a/halos_test.jl
++++ b/halos_test.jl
+@@ -31,6 +31,7 @@ function stored_fields()
+     out = Dict{String, Any}()
+     collect_fields!(out, "ocean", merge(child.velocities, child.tracers, (; η = child.free_surface.displacement)), 1)
+     collect_fields!(out, "ocean.closure", child.closure_fields, 2)   # CATKE: κu, κc, κe, Jᵇ, Jʳ (also in the halos)
++    collect_fields!(out, "ocean.transport", child.transport_velocities, 1)   # advecting velocities (z-star)
+     collect_fields!(out, "ocean.free_surface", child.free_surface, 3)   # barotropic U, V, η and their filtered state
+     collect_fields!(out, "ocean.G", child.timestepper.Gⁿ, 1)            # the tendencies of the last stage
+     grid = child.grid                                                   # static and z-star grid fields, halos included
+@@ -68,11 +69,26 @@ function save_stored_fields(step)
+     @info "[test] halo_steps: step $step, $(length(fields)) fields saved to $(file)"
+ end
+ 
++# [test] halo_substeps = true: also save inside each RK stage of the first step, as steps 101, 102, ... (labels in the log)
++substep_saves = Ref(-1)   # -1: not saving
++function save_substep(model, label)
++    (model === child && substep_saves[] ≥ 0) || return nothing
++    substep_saves[] += 1
++    n = 100 + substep_saves[]
++    @info "[test] halo_substeps: $n = stage $(model.clock.stage), after $label"
++    save_stored_fields(n)
++    return nothing
++end
++halo_substeps = get(config["test"], "halo_substeps", false)
++halo_substeps && Base.include(Oceananigans.Models.HydrostaticFreeSurfaceModels, joinpath(@__DIR__, "halo_substeps.jl"))
++
+ halo_steps = config["test"]["halo_steps"]
+ Oceananigans.initialize!(simulation)   # computes the fluxes for the first step
+ save_stored_fields(0)
+ for step in 1:halo_steps
++    substep_saves[] = (step == 1 && halo_substeps) ? 0 : -1
+     time_step!(simulation)
++    substep_saves[] = -1
+     save_stored_fields(step)
+ end
+ isdefined(Main, :end_of_test) ? end_of_test() : exit()   # in a session (session.sh): end the request, keep Julia up
+-- 
+2.43.0
+
