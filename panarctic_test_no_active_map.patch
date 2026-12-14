@@ -1,0 +1,39 @@
+From c20b19855108419bcf20dceafbc369aa8ad71ab5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 23:23:05 -0500
+Subject: [PATCH] [test] active_cells_map = false (grid without the active
+ cells map); halo_steps also saves the hydrostatic pressure
+
+---
+ halos_test.jl | 1 +
+ setup.jl      | 2 +-
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/halos_test.jl b/halos_test.jl
+index f502288..d3e470b 100644
+--- a/halos_test.jl
++++ b/halos_test.jl
+@@ -34,6 +34,7 @@ function stored_fields()
+     collect_fields!(out, "ocean.transport", child.transport_velocities, 1)   # advecting velocities (z-star)
+     collect_fields!(out, "ocean.free_surface", child.free_surface, 3)   # barotropic U, V, η and their filtered state
+     collect_fields!(out, "ocean.G", child.timestepper.Gⁿ, 1)            # the tendencies of the last stage
++    collect_fields!(out, "ocean.pressure", child.pressure, 1)           # hydrostatic pressure anomaly
+     grid = child.grid                                                   # static and z-star grid fields, halos included
+     collect_fields!(out, "ocean.grid.bottom", grid.immersed_boundary, 1)
+     collect_fields!(out, "ocean.grid.z", grid.underlying_grid.z, 1)
+diff --git a/setup.jl b/setup.jl
+index 7a5d97b..5df63f3 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -93,7 +93,7 @@ else
+     bottom_kind in ("partial", "full") || error("[grid] bottom must be \"partial\" or \"full\", not \"$bottom_kind\"")
+     Bottom = bottom_kind == "full" ? GridFittedBottom : PartialCellBottom
+     grid = ImmersedBoundaryGrid(underlying_grid, Bottom(Array(interior(bottom_height, i₀+1:i₀+Nx, j₀+1:j₀+Ny, 1)));
+-                                active_cells_map = true)
++                                active_cells_map = get(get(config, "test", Dict{String, Any}()), "active_cells_map", true))   # [test] active_cells_map = false: no map
+     @info "Bathymetry: $bathymetry, $bottom_kind bottom cells"
+ end
+ 
+-- 
+2.43.0
+
