@@ -1,0 +1,79 @@
+From aecfef5be7ed6d04e46a0fda8b91ee896cdbfc14 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 21:46:30 -0500
+Subject: [PATCH] Oceananigans#6182 ported: fill the communicated velocity
+ halos read by the implicit bottom drag before each implicit step
+
+---
+ oceananigans_implicit_velocity_halos.jl | 45 +++++++++++++++++++++++++
+ panarctic.jl                            |  2 ++
+ 2 files changed, 47 insertions(+)
+ create mode 100644 oceananigans_implicit_velocity_halos.jl
+
+diff --git a/oceananigans_implicit_velocity_halos.jl b/oceananigans_implicit_velocity_halos.jl
+new file mode 100644
+index 0000000..9d415e3
+--- /dev/null
++++ b/oceananigans_implicit_velocity_halos.jl
+@@ -0,0 +1,45 @@
++# CliMA/Oceananigans.jl#6182 (Enrique Curchitser, open), ported to Oceananigans 0.118.3: remove this file and its include
++# in panarctic.jl once a release with #6182 reaches PanArctic.
++#
++# The implicit coefficient of the bottom drag on one velocity component reads the other component next to the column
++# (NumericalEarth's semi-implicit quadratic drag, spᶠᶜᶜ / spᶜᶠᶜ). Both components are stepped explicitly before either is
++# stepped implicitly, so at a rank edge that read comes from a halo still holding the value before the explicit step,
++# while on one GPU the interior next to it already holds the value after it (2026-12-15, halosN: G.u, G.v agree to
++# round-off at step 102, but u at (35, 14, 15) and v at (34, 14, 13), the bottom cells of those columns, differ by 1.5e-6).
++# #6182 fills v's periodic and communicated halos before u's implicit step, and u's before v's, with a new
++# only_connected_halos option of fill_halo_regions!. Here the same halos are filled through a copy of the velocity field
++# whose boundary conditions keep only the communicated and periodic sides, so that fill_halo_regions! is not redefined.
++# On one GPU (no such sides here) nothing is filled.
++
++@eval Oceananigans.Models.HydrostaticFreeSurfaceModels begin
++    function fill_halos_read_by_implicit_step!(velocity, velocities)
++        needs_implicit = $(Oceananigans.BoundaryConditions.needs_implicit_solver)(velocities.u.boundary_conditions) |
++                         $(Oceananigans.BoundaryConditions.needs_implicit_solver)(velocities.v.boundary_conditions)
++        needs_implicit || return nothing
++        bcs = velocity.boundary_conditions
++        connected(bc) = bc isa Union{$(Oceananigans.BoundaryConditions.PBC), $(Oceananigans.BoundaryConditions.DCBC)} ? bc : nothing
++        connected_bcs = $(Oceananigans.BoundaryConditions.FieldBoundaryConditions)(connected(bcs.west), connected(bcs.east),
++                                                                                    connected(bcs.south), connected(bcs.north),
++                                                                                    nothing, nothing, nothing)
++        LX, LY, LZ = $(Oceananigans.Fields.location)(velocity)
++        connected_velocity = $(Oceananigans.Fields.Field){LX, LY, LZ}(velocity.grid, velocity.data, connected_bcs, velocity.indices,
++                                                                       velocity.operand, velocity.status, velocity.communication_buffers)
++        $(Oceananigans.BoundaryConditions.fill_halo_regions!)(connected_velocity)
++        return nothing
++    end
++
++    function rk_substep_velocities!(velocities, model, Δt)
++        rk_substep_velocity!(velocities, model, Δt, Val(:u))
++        rk_substep_velocity!(velocities, model, Δt, Val(:v))
++
++        ηⁿ = get(model.timestepper.Ψ⁻, :η, nothing)
++        add_barotropic_acceleration!(velocities, model.grid, model.free_surface, ηⁿ, Δt)
++        fill_halos_read_by_implicit_step!(velocities.v, velocities)   # added (#6182)
++        implicit_substep_velocity!(model, Δt, Val(:u))
++        fill_halos_read_by_implicit_step!(velocities.u, velocities)   # added (#6182)
++        implicit_substep_velocity!(model, Δt, Val(:v))
++        add_barotropic_acceleration!(velocities, model.grid, model.free_surface, ηⁿ, -Δt)
++
++        return nothing
++    end
++end
+diff --git a/panarctic.jl b/panarctic.jl
+index d3bd8ea..56b80c7 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -93,6 +93,8 @@ closure_name == "CATKE" && Base.include(Oceananigans.TurbulenceClosures.TKEBased
+ Base.include(Oceananigans.Models.NonhydrostaticModels, joinpath(@__DIR__, "distributed_hydrostatic_pressure_halos.jl"))
+ # ... and its local halos filled again after the momentum buffer recompute (asynchronous split grids only)
+ Base.include(Oceananigans.Models.HydrostaticFreeSurfaceModels, joinpath(@__DIR__, "distributed_hydrostatic_pressure_buffer_halos.jl"))
++# The velocity halos read by the implicit bottom drag filled before each implicit step (Oceananigans#6182)
++include(joinpath(@__DIR__, "oceananigans_implicit_velocity_halos.jl"))
+ 
+ Δt = config["time"]["dt_minutes"] * minutes
+ time_discretization = AdaptiveVerticallyImplicitDiscretization(cfl=0.5)
+-- 
+2.43.0
+
