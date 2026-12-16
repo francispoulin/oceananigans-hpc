@@ -1,0 +1,63 @@
+From c27ce104ec6aa8912c228fad723ed12e35f7a4dd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 21:19:50 -0500
+Subject: [PATCH] NumericalEarth#792 ported: fill the ocean temperature halos
+ after the start-up freezing clamp, and the sea ice state's halos before the
+ first fluxes
+
+---
+ numericalearth_startup_halos.jl | 28 ++++++++++++++++++++++++++++
+ panarctic.jl                    |  2 ++
+ 2 files changed, 30 insertions(+)
+ create mode 100644 numericalearth_startup_halos.jl
+
+diff --git a/numericalearth_startup_halos.jl b/numericalearth_startup_halos.jl
+new file mode 100644
+index 0000000..b18c953
+--- /dev/null
++++ b/numericalearth_startup_halos.jl
+@@ -0,0 +1,28 @@
++# NumericalEarth/NumericalEarth.jl#792 (Enrique Curchitser, open), ported to the pinned NumericalEarth (fjp/net-inflow-glorys):
++# remove this file and its include in panarctic.jl once a NumericalEarth with #792 reaches PanArctic.
++#
++# The coupled model raises the initial ocean temperature to the freezing point where it is below it (interior cells only)
++# and does not fill the halos again; the first interface fluxes, computed over the halo columns too, then read the old
++# temperature there. On a split grid the seam's halo columns differ from one GPU (2026-12-15: ocean T at (34–36, 59–62, 20),
++# and the wind stress at the seam face, net_fluxes.ocean.u, in 5 owned cells, which seeds the 1- vs 2-GPU difference in
++# step 1). #792 fills the temperature halos after the change, and the sea ice state's halos before the first fluxes.
++
++@eval NumericalEarth.EarthSystemModels function above_freezing_ocean_temperature!(ocean, grid, sea_ice)
++    Tᵒᶜ = ocean_temperature(ocean)
++    Sᵒᶜ = ocean_salinity(ocean)
++    ℵˢⁱ = sea_ice_concentration(sea_ice)
++    liquidus = sea_ice.model.phase_transitions.liquidus
++
++    arch = architecture(grid)
++    launch!(arch, grid, :xy, _above_freezing_ocean_temperature!, Tᵒᶜ, grid, Sᵒᶜ, ℵˢⁱ, liquidus)
++    fill_halo_regions!(Tᵒᶜ, ocean.model.clock, Oceananigans.fields(ocean.model))
++
++    return nothing
++end
++
++@eval NumericalEarth.SeaIces function Oceananigans.initialize!(::ComponentExchanger, grid, sea_ice::Simulation{<:SeaIceModel})
++    model = sea_ice.model
++    ice_state = (model.ice_concentration, model.ice_thickness, model.velocities.u, model.velocities.v)
++    $(Oceananigans.BoundaryConditions.fill_halo_regions!)(ice_state, model.clock, Oceananigans.fields(model))
++    return nothing
++end
+diff --git a/panarctic.jl b/panarctic.jl
+index f3caa35..d3bd8ea 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -231,6 +231,8 @@ radiation_kw  = albedo == "constant" ? (;) :
+     (; sea_ice_surface = SurfaceRadiationProperties(SeaIceAlbedo(sea_ice.model.ice_thickness, sea_ice.model.snow_thickness,
+                                                                  exposed_surface_temperature), 1.0))
+ radiation     = JRA55PrescribedRadiation(arch; jra55..., dir_kw..., radiation_kw...)
++# Halos filled after the start-up changes to the ocean temperature and before the first fluxes (NumericalEarth#792)
++include(joinpath(@__DIR__, "numericalearth_startup_halos.jl"))
+ # River and iceberg mouths spread over every rank's cells within their footprint, as on one GPU (NumericalEarth)
+ Base.include(NumericalEarth.Lands, joinpath(@__DIR__, "distributed_river_routing.jl"))
+ # [test] land = false: no land, so no river or iceberg runoff (to test the split grid without the river routing)
+-- 
+2.43.0
+
